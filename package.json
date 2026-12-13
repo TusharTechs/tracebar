@@ -14,7 +14,8 @@
     "test": "node --test test/*.test.ts",
     "start": "node --env-file-if-exists=.env dist/server.cjs",
     "dev": "node scripts/build.mjs && node --env-file-if-exists=.env dist/server.cjs",
-    "bench": "node bench/core.bench.ts"
+    "bench": "node bench/core.bench.ts",
+    "bench:stress": "node --expose-gc bench/stress.bench.ts"
   },
   "dependencies": {
     "ws": "^8.18.0"

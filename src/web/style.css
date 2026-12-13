@@ -155,3 +155,4 @@ code { font-family: var(--mono); font-size: 11px; color: var(--text); }
   .golive { right: 12px; }
   .hint-chip { font-size: 11px; bottom: 12px; }
 }
+.pin .alert.ok { background: rgba(38,166,154,.12); color: var(--up); }

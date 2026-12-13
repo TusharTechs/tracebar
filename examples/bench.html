@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tracebar · browser benchmark</title>
+  <style>
+    html, body { margin: 0; background: #0d1117; color: #e6edf3; font: 13px/1.4 -apple-system, BlinkMacSystemFont, sans-serif; }
+    .wrap { padding: 12px; }
+    #c { width: 1000px; height: 500px; max-width: 100%; border: 1px solid #30363d; }
+    #grid { display: grid; grid-template-columns: repeat(3, 320px); gap: 6px; margin-top: 8px; }
+    #grid > div { width: 320px; height: 180px; border: 1px solid #30363d; }
+    #cycle { width: 400px; height: 200px; position: absolute; left: -10000px; top: 0; }
+    table { border-collapse: collapse; margin: 10px 0; font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+    td, th { border: 1px solid #30363d; padding: 3px 8px; text-align: right; }
+    td:first-child, th:first-child { text-align: left; }
+    pre { background: #161b22; border: 1px solid #30363d; padding: 8px; font-size: 11px; white-space: pre-wrap; }
+    button { font: inherit; padding: 5px 10px; }
+  </style>
+  <script>
+    // Count requestAnimationFrame calls made by the LIBRARY (the bench keeps the original for itself).
+    window.__origRAF = window.requestAnimationFrame.bind(window);
+    window.__libRafCalls = 0;
+    window.requestAnimationFrame = function (cb) { window.__libRafCalls++; return window.__origRAF(cb); };
+  </script>
+</head>
+<body>
+  <div class="wrap">
+    <h2>Tracebar browser benchmark</h2>
+    <p>Measures rendering, receive-to-draw, timeframe switching, create/destroy, multiple instances and idle behaviour. Network latency is not measured here; the app's <b>Data</b> tab shows the live relay round trip.</p>
+    <button id="run">Run benchmark</button> <span id="status"></span>
+    <div id="c"></div>
+    <div id="grid"></div>
+    <div id="cycle"></div>
+    <div id="out"></div>
+    <pre id="json"></pre>
+  </div>
+  <script src="../lib/tracebar.min.js"></script>
+  <script>
+    const T = window.Tracebar;
+    const raf = () => new Promise((r) => window.__origRAF(r));
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const status = (s) => (document.getElementById('status').textContent = s);
+    function q(xs) {
+      const a = xs.slice().sort((x, y) => x - y);
+      const p = (k) => (a.length ? a[Math.min(a.length - 1, Math.floor((a.length - 1) * k))] : 0);
+      const r = (x) => Math.round(x * 1000) / 1000;
+      return { n: a.length, p50: r(p(0.5)), p95: r(p(0.95)), p99: r(p(0.99)), max: r(a[a.length - 1] || 0) };
+    }
+    function nextRender(chart) {
+      return new Promise((res) => { const off = chart.on('render', (e) => { off(); res({ at: performance.now(), ms: e.ms }); }); });
+    }
+    const minuteNow = Math.floor(Date.now() / 1000 / 60) * 60;
+
+    function history(seed, n) {
+      const startT = minuteNow - n * 60;
+      const model = new T.MarketModel({ seed, startT });
+      return { model, bars: model.history(startT, minuteNow - 60) };
+    }
+
+    async function frameTimes(chart, frames) {
+      const ms = [];
+      for (let i = 0; i < frames; i++) {
+        const p = nextRender(chart);
+        chart.setTheme({}); // invalidates both layers: a full redraw
+        ms.push((await p).ms);
+      }
+      return q(ms);
+    }
+
+    async function run() {
+      const R = { env: {
+        userAgent: navigator.userAgent,
+        devicePixelRatio: window.devicePixelRatio,
+        viewport: `${innerWidth}x${innerHeight}`,
+        hardwareConcurrency: navigator.hardwareConcurrency,
+        visibility: document.visibilityState,
+        heapApi: !!performance.memory,
+        date: new Date().toISOString(),
+      } };
+      const el = document.getElementById('c');
+
+      // 1. Rendering with 20k bars.
+      status('rendering…');
+      const { model, bars } = history(1, 20000);
+      const chart = T.createChart(el, { symbol: 'BENCH', interval: 60 });
+      chart.setHistory(bars);
+      await raf(); await raf();
+      R.render = {};
+      for (const iv of [60, 300]) {
+        chart.setInterval(iv);
+        chart.time.spacing = 8;
+        chart.scrollToLatest();
+        await raf();
+        R.render[`${iv / 60}m default zoom`] = { ...(await frameTimes(chart, 120)), barsDrawn: chart.metrics().barsDrawn };
+        chart.fitAll();
+        await raf();
+        R.render[`${iv / 60}m zoomed out (fitAll)`] = { ...(await frameTimes(chart, 120)), barsDrawn: chart.metrics().barsDrawn };
+      }
+      chart.setInterval(60);
+      chart.time.spacing = 8;
+      chart.scrollToLatest();
+      await raf();
+
+      // 2. Receive-to-draw: ticks at random times, latency to the frame that shows them.
+      status('receive-to-draw…');
+      const ticks = [];
+      for (let m = 0; m < 10; m++) ticks.push(...model.ticks(minuteNow + m * 60));
+      const r2d = [];
+      const sync = [];
+      for (let i = 0; i < 300; i++) {
+        await sleep(5 + Math.random() * 35);
+        const p = nextRender(chart);
+        const t0 = performance.now();
+        chart.applyTick(ticks[i]);
+        sync.push(performance.now() - t0);
+        r2d.push((await p).at - t0);
+      }
+      R.receiveToDraw = { ...q(r2d), unit: 'ms', note: 'applyTick() call to end of the frame that drew it; includes waiting for the next animation frame' };
+      R.applyTickSync = { ...q(sync), unit: 'ms', note: 'synchronous applyTick() cost in the browser' };
+
+      // 3. Rapid timeframe switching.
+      status('timeframe switching…');
+      const sw = [];
+      for (let i = 0; i < 200; i++) {
+        const p = nextRender(chart);
+        const t0 = performance.now();
+        chart.setInterval(i % 2 ? 60 : 300);
+        sw.push((await p).at - t0);
+      }
+      R.timeframeSwitch = { ...q(sw), unit: 'ms', note: 'setInterval() to end of next rendered frame (200 toggles)' };
+      chart.setInterval(60);
+
+      // 4. 100 create/destroy cycles.
+      status('create/destroy x100…');
+      const cyc = document.getElementById('cycle');
+      const small = history(2, 2000).bars;
+      const heap0 = performance.memory ? performance.memory.usedJSHeapSize : null;
+      let rendersAfterDestroy = 0;
+      const created = [];
+      for (let i = 0; i < 100; i++) {
+        const c = T.createChart(cyc, { symbol: 'CYC' + i, interval: 60 });
+        c.setHistory(small);
+        await raf();
+        c.on('render', () => rendersAfterDestroy++); // handlers are cleared by destroy(); counted only if a frame slips through
+        c.destroy();
+        created.push(c);
+      }
+      await raf(); await raf(); await sleep(200);
+      const heap1 = performance.memory ? performance.memory.usedJSHeapSize : null;
+      R.createDestroy = {
+        cycles: 100,
+        leftoverCanvases: cyc.querySelectorAll('canvas').length,
+        leftoverChildren: cyc.childElementCount,
+        allReportDestroyed: created.every((c) => c.isDestroyed),
+        rendersAfterDestroy,
+        heapBeforeMB: heap0 && Math.round(heap0 / 1048576 * 10) / 10,
+        heapAfterMB: heap1 && Math.round(heap1 / 1048576 * 10) / 10,
+        note: 'heap is performance.memory (Chromium only, no forced GC): indicative only',
+      };
+      created.length = 0;
+
+      // 5. Six independent instances receiving ticks together.
+      status('6 instances…');
+      const grid = document.getElementById('grid');
+      const charts = [];
+      const per = [];
+      for (let i = 0; i < 6; i++) {
+        const d = document.createElement('div');
+        grid.appendChild(d);
+        const h = history(10 + i, 5000);
+        const c = T.createChart(d, { symbol: 'M' + i, interval: i % 2 ? 300 : 60 });
+        c.setHistory(h.bars);
+        const tk = [];
+        for (let m = 0; m < 6; m++) tk.push(...h.model.ticks(minuteNow + m * 60));
+        charts.push({ c, tk });
+        c.on('render', (e) => per.push(e.ms));
+      }
+      await raf(); await raf();
+      per.length = 0;
+      const frameGap = [];
+      let last = performance.now();
+      for (let f = 0; f < 300; f++) {
+        for (const { c, tk } of charts) c.applyTick(tk[f]);
+        await raf();
+        const n = performance.now();
+        frameGap.push(n - last);
+        last = n;
+      }
+      await raf();
+      R.multiInstance = { charts: 6, framesDriven: 300, perChartRenderMs: q(per), frameIntervalMs: q(frameGap), note: 'one tick per chart per animation frame' };
+
+      // 6. Idle: no input, no ticks.
+      status('idle 3 s…');
+      await sleep(500);
+      let idleRenders = 0;
+      const offs = [chart, ...charts.map((x) => x.c)].map((c) => c.on('render', () => idleRenders++));
+      const raf0 = window.__libRafCalls;
+      await sleep(3000);
+      R.idle = { seconds: 3, chartsOnPage: 7, renderEvents: idleRenders, libraryRafCalls: window.__libRafCalls - raf0, note: 'renders only when data, viewport or pointer state changes' };
+      offs.forEach((off) => off());
+
+      for (const { c } of charts) c.destroy();
+      chart.destroy();
+      status('done');
+      window.__benchResult = R;
+      show(R);
+      return R;
+    }
+
+    function show(R) {
+      const row = (k, v, u = 'ms') => `<tr><td>${k}</td><td>${v.p50}</td><td>${v.p95}</td><td>${v.p99}</td><td>${v.max}</td><td>${v.n}</td><td>${u}</td></tr>`;
+      let h = '<table><tr><th>Measurement</th><th>p50</th><th>p95</th><th>p99</th><th>max</th><th>n</th><th>unit</th></tr>';
+      for (const [k, v] of Object.entries(R.render)) h += row(`Full frame, 20k bars, ${k} (${v.barsDrawn} bars drawn)`, v);
+      h += row('Receive→draw (applyTick → frame drawn)', R.receiveToDraw);
+      h += row('applyTick() synchronous', R.applyTickSync);
+      h += row('Timeframe switch → frame drawn', R.timeframeSwitch);
+      h += row('6 charts: per-chart render', R.multiInstance.perChartRenderMs);
+      h += row('6 charts: animation frame interval', R.multiInstance.frameIntervalMs);
+      h += '</table>';
+      h += `<p>Create/destroy ×100: leftover canvases ${R.createDestroy.leftoverCanvases}, renders after destroy ${R.createDestroy.rendersAfterDestroy}, heap ${R.createDestroy.heapBeforeMB} → ${R.createDestroy.heapAfterMB} MB.<br>Idle 3 s with 7 charts: ${R.idle.renderEvents} renders, ${R.idle.libraryRafCalls} library rAF calls.</p>`;
+      document.getElementById('out').innerHTML = h;
+      document.getElementById('json').textContent = JSON.stringify(R, null, 2);
+    }
+
+    document.getElementById('run').onclick = () => run();
+    if (new URLSearchParams(location.search).has('auto')) setTimeout(run, 300);
+  </script>
+</body>
+</html>

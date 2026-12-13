@@ -25,6 +25,11 @@ export interface ChartOptions {
   source?: string;
   /** Minimum price decimals (e.g. 5 for EUR/USD). */
   priceDecimals?: number;
+  /**
+   * Collapse data gaps at least this long (seconds) instead of showing them
+   * as missing data: use for closed sessions of stocks/ETFs/FX. 0 = never.
+   */
+  collapseGapsOver?: number;
 }
 
 export interface Marker {
@@ -108,6 +113,8 @@ export class TracebarChart {
   private decimals = 2;
   private minDecimals = 2;
   private source = 'unspecified';
+  private collapseOver = 0;
+  private breaksForSize = -1;
   private frameTimes: number[] = [];
   private frames = 0;
   private barsDrawn = 0;
@@ -129,6 +136,7 @@ export class TracebarChart {
     this.minDecimals = o.priceDecimals ?? 2;
     this.decimals = this.minDecimals;
     this.source = o.source ?? 'unspecified';
+    this.collapseOver = o.collapseGapsOver ?? 0;
     this.time.interval = o.interval ?? 60;
 
     this.root = document.createElement('div');
@@ -176,6 +184,7 @@ export class TracebarChart {
 
   setHistory(bars: readonly BarInput[]): void {
     this.series.setHistory(bars);
+    this.updateBreaks();
     this.scrollToLatest();
   }
 
@@ -351,7 +360,21 @@ export class TracebarChart {
 
   // ---------------- internals ----------------
 
+  /** Recompute collapsed breaks when the number of stored minutes changes. */
+  private updateBreaks(): void {
+    if (!this.collapseOver) return;
+    const m1 = this.series.m1;
+    if (m1.size === this.breaksForSize) return;
+    this.breaksForSize = m1.size;
+    const br = m1
+      .gaps()
+      .filter((g) => g.to - g.from + 60 >= this.collapseOver)
+      .map((g) => ({ from: g.from, to: g.to + 60 }));
+    this.time.setBreaks(br);
+  }
+
   private onData(): void {
+    this.updateBreaks();
     if (this.following) {
       const last = this.series.bars(this.time.interval).at(-1);
       if (last) this.time.followLatest(last.t, this.rightOffset);
@@ -426,7 +449,9 @@ export class TracebarChart {
     const b = Math.min(last.t, Math.floor(to / 60) * 60);
     if (b <= a) return [];
     // Ignore the still-forming minute region at the live edge.
-    return m1.gaps({ from: a, to: b }).slice(0, 200);
+    const gaps = m1.gaps({ from: a, to: b });
+    // Collapsed breaks (closed sessions) are not missing data.
+    return (this.collapseOver ? gaps.filter((g) => g.to - g.from + 60 < this.collapseOver) : gaps).slice(0, 200);
   }
 
   private crosshairInfo(): CrosshairInfo | null {
@@ -528,8 +553,24 @@ export class TracebarChart {
         ctx.fillStyle = th.gapText;
         ctx.font = th.font;
         ctx.textAlign = 'center';
-        ctx.fillText(`missing ${(g.to - g.from) / 60 + 1}m`, (x0 + x1) / 2, 14);
+        ctx.fillText(`missing ${(g.to - g.from) / 60 + 1}m`, (x0 + x1) / 2, 34);
       }
+    }
+
+    // collapsed session breaks: thin separator
+    if (this.collapseOver) {
+      const { from, to } = this.time.visibleRange();
+      ctx.strokeStyle = th.axisLine;
+      ctx.setLineDash([3, 4]);
+      ctx.beginPath();
+      for (const b of this.time.getBreaks()) {
+        if (b.to < from || b.from > to) continue;
+        const x = crisp(this.time.timeToX(b.to));
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, ph);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
     }
 
     // selection band

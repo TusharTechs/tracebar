@@ -1,0 +1,208 @@
+{
+  "env": {
+    "cpu": "Apple M5",
+    "cores": 10,
+    "memGB": 16,
+    "node": "v22.23.3",
+    "platform": "darwin 25.6.0",
+    "gc": true,
+    "date": "2026-12-13T10:38:58.036Z"
+  },
+  "results": {
+    "ingest.history20k": {
+      "n": 15,
+      "p50": 0.682,
+      "p95": 1.713,
+      "p99": 1.713,
+      "max": 2.481,
+      "mean": 0.873,
+      "unit": "ms",
+      "runs": 15
+    },
+    "ingest.history20kWith5m": {
+      "n": 15,
+      "p50": 2.101,
+      "p95": 6.802,
+      "p99": 6.802,
+      "max": 7.83,
+      "mean": 3.02,
+      "unit": "ms",
+      "runs": 15
+    },
+    "ingest.tickLiveEdge": {
+      "n": 34000,
+      "p50": 0.333,
+      "p95": 0.709,
+      "p99": 19.667,
+      "max": 806.125,
+      "mean": 0.735,
+      "unit": "µs",
+      "ticks": 34000
+    },
+    "agg.rebuild20k": {
+      "n": 30,
+      "p50": 0.376,
+      "p95": 0.718,
+      "p99": 0.721,
+      "max": 0.762,
+      "mean": 0.425,
+      "unit": "ms",
+      "runs": 30
+    },
+    "agg.touch": {
+      "n": 20000,
+      "p50": 0.208,
+      "p95": 0.25,
+      "p99": 0.292,
+      "max": 3.916,
+      "mean": 0.202,
+      "unit": "µs",
+      "ops": 20000
+    },
+    "agg.timeframeSwitch": {
+      "n": 10000,
+      "p50": 1.5,
+      "p95": 1.667,
+      "p99": 1.75,
+      "max": 264.458,
+      "mean": 1.131,
+      "unit": "µs",
+      "switches": 10000
+    },
+    "multi.perEvent": {
+      "n": 122040,
+      "p50": 0.333,
+      "p95": 0.583,
+      "p99": 1.25,
+      "max": 569.459,
+      "mean": 0.386,
+      "unit": "µs",
+      "symbols": 100,
+      "events": 122040,
+      "wallMs": 69,
+      "eventsPerSecWallIncludingSimulator": 1768148
+    },
+    "burst.10k": {
+      "n": 10,
+      "p50": 3.151,
+      "p95": 3.317,
+      "p99": 3.317,
+      "max": 3.932,
+      "mean": 3.217,
+      "unit": "ms",
+      "runs": 10,
+      "ticks": 10000
+    },
+    "reconnect.50": {
+      "value": "PASS",
+      "minutesChecked": 449,
+      "mismatches": 0,
+      "reconnects": 50,
+      "gapsDetected": 38,
+      "gapsRepaired": 38,
+      "duplicateTicks": 1384,
+      "outOfOrderTicks": 1596
+    },
+    "reconnect.repair": {
+      "n": 50,
+      "p50": 0.002,
+      "p95": 0.008,
+      "p99": 0.049,
+      "max": 0.068,
+      "mean": 0.005,
+      "unit": "ms"
+    },
+    "dupOoo.realistic": {
+      "value": "PASS",
+      "ticks": 18000,
+      "delivered": 23427,
+      "duplicatesIgnored": 5427,
+      "outOfOrder": 18529,
+      "mismatchedMinutes": 0,
+      "maxDelaySec": 30
+    },
+    "dupOoo.realistic.perTick": {
+      "n": 23427,
+      "p50": 0.25,
+      "p95": 0.375,
+      "p99": 0.5,
+      "max": 1194.542,
+      "mean": 0.296,
+      "unit": "µs"
+    },
+    "dupOoo.adversarial": {
+      "value": "FAIL (275/300 minutes differ from truth)",
+      "ticks": 18000,
+      "delivered": 23395,
+      "duplicatesIgnored": 4866,
+      "outOfOrder": 23379,
+      "mismatchedMinutes": 275
+    },
+    "dupOoo.adversarial.perTick": {
+      "n": 23395,
+      "p50": 0.417,
+      "p95": 0.667,
+      "p99": 0.959,
+      "max": 429.291,
+      "mean": 0.476,
+      "unit": "µs"
+    },
+    "memory.100symbols": {
+      "value": "PLATEAU",
+      "gcAvailable": true,
+      "startMB": 13.6,
+      "endMB": 46.3,
+      "maxMB": 46.5,
+      "spreadAfterCapacityMB": 0.3,
+      "ticks": 4800000,
+      "wallMs": 4984,
+      "samples": [
+        {
+          "minute": 0,
+          "heapMB": 13.6,
+          "bars": 0
+        },
+        {
+          "minute": 1000,
+          "heapMB": 25.4,
+          "bars": 100000
+        },
+        {
+          "minute": 2000,
+          "heapMB": 46.4,
+          "bars": 200000
+        },
+        {
+          "minute": 3000,
+          "heapMB": 46.5,
+          "bars": 200000
+        },
+        {
+          "minute": 4000,
+          "heapMB": 46.5,
+          "bars": 200000
+        },
+        {
+          "minute": 5000,
+          "heapMB": 46.5,
+          "bars": 200000
+        },
+        {
+          "minute": 6000,
+          "heapMB": 46.2,
+          "bars": 200000
+        },
+        {
+          "minute": 7000,
+          "heapMB": 46.2,
+          "bars": 200000
+        },
+        {
+          "minute": 8000,
+          "heapMB": 46.3,
+          "bars": 200000
+        }
+      ]
+    }
+  }
+}

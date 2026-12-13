@@ -1,6 +1,7 @@
 {
   "version": "0.0.1",
   "configurations": [
-    { "name": "tracebar", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev"], "port": 5173 }
+    { "name": "tracebar", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev"], "port": 5173 },
+    { "name": "tracebar-nokey", "runtimeExecutable": "sh", "runtimeArgs": ["-c", "TWELVEDATA_API_KEY= STATIC_DIR=dist PORT=5174 node dist/server.cjs"], "port": 5174 }
   ]
 }

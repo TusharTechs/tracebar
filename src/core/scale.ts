@@ -10,22 +10,86 @@ export class TimeScale {
   interval = 60;
   /** Pixels per bar. */
   spacing = 8;
-  /** Time value (UTC seconds, fractional) at the right edge of the plot. */
+  /**
+   * VIRTUAL time at the right edge of the plot. Virtual time is real time
+   * with collapsed breaks (closed sessions) removed; without breaks the two
+   * are identical.
+   */
   rightT = 0;
   minSpacing = 1.5;
   maxSpacing = 60;
+  private breaks: { from: number; to: number }[] = [];
+  private cum: number[] = [];
+
+  /**
+   * Real-time ranges [from, to) to collapse (e.g. nights and weekends for a
+   * stock). Keeps the view anchored on the same real time.
+   */
+  setBreaks(breaks: readonly { from: number; to: number }[]): void {
+    const anchor = this.real(this.rightT);
+    this.breaks = breaks.filter((b) => b.to > b.from).slice().sort((x, y) => x.from - y.from);
+    this.cum = [];
+    let c = 0;
+    for (const b of this.breaks) {
+      this.cum.push(c);
+      c += b.to - b.from;
+    }
+    this.rightT = this.virt(anchor);
+  }
+
+  getBreaks(): readonly { from: number; to: number }[] {
+    return this.breaks;
+  }
+
+  /** Real -> virtual time. Times inside a break map to the break start. */
+  virt(t: number): number {
+    const br = this.breaks;
+    if (!br.length) return t;
+    let lo = 0;
+    let hi = br.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if ((br[mid] as { from: number }).from <= t) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo === 0) return t;
+    const b = br[lo - 1] as { from: number; to: number };
+    const before = this.cum[lo - 1] as number;
+    return t < b.to ? b.from - before : t - before - (b.to - b.from);
+  }
+
+  /** Virtual -> real time. */
+  real(v: number): number {
+    const br = this.breaks;
+    if (!br.length) return v;
+    let lo = 0;
+    let hi = br.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      const b = br[mid] as { from: number; to: number };
+      if (b.from - (this.cum[mid] as number) <= v) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo === 0) return v;
+    const b = br[lo - 1] as { from: number; to: number };
+    return v + (this.cum[lo - 1] as number) + (b.to - b.from);
+  }
 
   timeToX(t: number): number {
-    return this.width - ((this.rightT - t) / this.interval) * this.spacing;
+    return this.width - ((this.rightT - this.virt(t)) / this.interval) * this.spacing;
   }
 
   /** Center x of the bar opening at t. */
   barX(t: number): number {
-    return this.timeToX(t + this.interval / 2);
+    return this.timeToX(t) + this.spacing / 2;
+  }
+
+  private xToVirtual(x: number): number {
+    return this.rightT - ((this.width - x) / this.spacing) * this.interval;
   }
 
   xToTime(x: number): number {
-    return this.rightT - ((this.width - x) / this.spacing) * this.interval;
+    return this.real(this.xToVirtual(x));
   }
 
   /** Open time of the bar under x. */
@@ -34,7 +98,7 @@ export class TimeScale {
   }
 
   visibleRange(): { from: number; to: number } {
-    return { from: this.xToTime(0) - this.interval, to: this.rightT };
+    return { from: this.xToTime(0) - this.interval, to: this.real(this.rightT) };
   }
 
   pan(dx: number): void {
@@ -43,15 +107,14 @@ export class TimeScale {
 
   /** Zoom by factor (>1 zooms in) keeping the time under anchorX fixed. */
   zoom(factor: number, anchorX: number): void {
-    const tAnchor = this.xToTime(anchorX);
+    const vAnchor = this.xToVirtual(anchorX);
     this.spacing = clamp(this.spacing * factor, this.minSpacing, this.maxSpacing);
-    this.rightT = tAnchor + ((this.width - anchorX) / this.spacing) * this.interval;
+    this.rightT = vAnchor + ((this.width - anchorX) / this.spacing) * this.interval;
   }
 
   /**
-   * Switch interval keeping bar spacing (so the candles keep their visual
-   * weight and more history comes into view on higher timeframes) and the
-   * time at the right edge.
+   * Switch interval keeping bar spacing (so candles keep their visual weight
+   * and more history comes into view on higher timeframes).
    */
   setInterval(interval: number): void {
     if (interval === this.interval) return;
@@ -60,7 +123,7 @@ export class TimeScale {
 
   /** Right edge so that bar `lastT` sits `offsetBars` bars from the edge. */
   followLatest(lastT: number, offsetBars = 4): void {
-    this.rightT = lastT + this.interval + offsetBars * this.interval;
+    this.rightT = this.virt(lastT) + this.interval + offsetBars * this.interval;
   }
 }
 
@@ -123,8 +186,19 @@ export function timeTicks(scale: TimeScale, minPx: number, tzOffsetSec = 0): { s
   const step = TIME_STEPS.find((s) => s >= need) ?? 604800;
   const { from, to } = scale.visibleRange();
   const ticks: number[] = [];
+  const breaks = scale.getBreaks();
+  let bi = 0;
+  let lastX = -Infinity;
   let t = Math.ceil((from + tzOffsetSec) / step) * step - tzOffsetSec;
-  for (; t <= to; t += step) ticks.push(t);
+  for (let guard = 0; t <= to && guard < 5000; t += step, guard++) {
+    while (bi < breaks.length && (breaks[bi] as { to: number }).to <= t) bi++;
+    const b = breaks[bi];
+    if (b && t >= b.from && t < b.to) continue; // inside a collapsed break
+    const x = scale.timeToX(t);
+    if (x - lastX < minPx * 0.75) continue;
+    lastX = x;
+    ticks.push(t);
+  }
   return { step, ticks };
 }
 

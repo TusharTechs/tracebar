@@ -1,4 +1,4 @@
-import { whichCameFirst, VERDICT_LABEL } from './firstTouch.ts';
+import { whichCameFirst, headline } from './firstTouch.ts';
 import type { FirstTouchResult } from './firstTouch.ts';
 import type { MarketSeries } from './series.ts';
 import type { Bar } from './types.ts';
@@ -111,6 +111,8 @@ export function comparePin(series: MarketSeries, pin: Pin, nowSec: number): PinC
   });
 
   const parentOhlcChanged = !sameOhlc(pin.parent, parentNow);
+  // A move from provisional to confirmed with the same side is not a change of conclusion,
+  // but the certainty change is reported via basisChanged.
   const verdictChanged = pin.result.verdict !== result.verdict;
   const decisiveMinuteChanged = pin.result.decisiveIndex !== result.decisiveIndex;
   const basisChanged = pin.result.basis !== result.basis;
@@ -118,11 +120,11 @@ export function comparePin(series: MarketSeries, pin: Pin, nowSec: number): PinC
 
   const parts: string[] = [];
   if (verdictChanged) {
-    parts.push(`Conclusion changed: ${VERDICT_LABEL[pin.result.verdict]} → ${VERDICT_LABEL[result.verdict]}.`);
+    parts.push(`Conclusion changed: ${headline(pin.result)} → ${headline(result)}.`);
   } else if (decisiveMinuteChanged) {
-    parts.push(`Same conclusion (${VERDICT_LABEL[result.verdict]}), but the deciding minute moved from ${pin.result.decisiveIndex + 1} to ${result.decisiveIndex + 1}.`);
+    parts.push(`Same conclusion (${headline(result)}), but the deciding minute moved from ${pin.result.decisiveIndex + 1} to ${result.decisiveIndex + 1}.`);
   } else {
-    parts.push(`Conclusion unchanged: ${VERDICT_LABEL[result.verdict]}.`);
+    parts.push(`Conclusion unchanged: ${headline(result)}.`);
   }
   parts.push(parentOhlcChanged ? 'The candle OHLC changed.' : 'The candle OHLC is identical.');
   const added = childChanges.filter((c) => c === 'added').length;

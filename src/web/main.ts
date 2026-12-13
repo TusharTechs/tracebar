@@ -23,6 +23,8 @@ import type { ConnState, MarketStatus, RelayMessage, Snapshot } from './realfeed
 const SEED = 20261213;
 const SYMBOLS = ['BTC/USD', 'EUR/USD', 'AAPL', 'SPY'];
 const DECIMALS: Record<string, number> = { 'BTC/USD': 2, 'EUR/USD': 5, AAPL: 2, SPY: 2 };
+// Closed sessions to collapse (seconds). Crypto trades 24/7, so its gaps are real missing data.
+const COLLAPSE: Record<string, number> = { 'BTC/USD': 0, 'EUR/USD': 60 * 60, AAPL: 30 * 60, SPY: 30 * 60 };
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 type Kind = 'market' | 'lab' | 'demo';
@@ -77,7 +79,7 @@ function startMarket(sym: string): void {
   symbol = sym;
   const series = new MarketSeries(sym, 20_000);
   const now = () => Date.now() / 1000;
-  const chart = createChart($('chart'), { series, interval, clock: now, source: 'Twelve Data', priceDecimals: DECIMALS[sym] ?? 2 });
+  const chart = createChart($('chart'), { series, interval, clock: now, source: 'Twelve Data', priceDecimals: DECIMALS[sym] ?? 2, collapseGapsOver: COLLAPSE[sym] ?? 0 });
   const abort = new AbortController();
   let loaded = false;
   let watermark = 0;
@@ -268,43 +270,82 @@ function startDemo(): void {
   syncTf();
   const chart = createChart($('chart'), { series, interval: 300, clock: now, rightOffsetBars: 10, source: 'Simulated', priceDecimals: 2 });
   series.setHistory(sc.history);
-  for (const t of sc.liveTicks) series.applyTick(t);
+  const m2from = sc.bucketT + 60;
+  const m2to = sc.bucketT + 120;
+  const inM2 = (ts: number) => ts >= m2from && ts < m2to;
+  // Step 1: the connection dropped during minute 2, so minute 2 is missing.
+  for (const t of sc.liveTicks) if (!inM2(t.ts)) series.applyTick(t);
   simNow = sc.closeTime;
   chart.time.spacing = 22;
   chart.scrollToLatest();
   chart.setSelection({ parentT: sc.bucketT, interval: 300, upper: sc.upper, lower: sc.lower });
-  const pin = createPin(series, sc.bucketT, 300, sc.upper, sc.lower, simNow);
-  pins = [pin];
+  pins = [createPin(series, sc.bucketT, 300, sc.upper, sc.lower, simNow)];
 
   session = { kind: 'demo', source: 'synthetic', symbol: 'SIM:BTC/USD', chart, series, now, stop: () => chart.destroy() };
   wireChart(chart);
   renderChrome();
-  showBanner(
-    `<div class="step">Step 1 of 2 · <span class="simtag">SIMULATED</span></div>` +
-      `This 5m candle was built from <b>live ticks</b>, but the feed dropped the ticks of a sharp dip in minute 2.<br>` +
-      `Tracebar's answer: <b class="c-upper">${headline(pin.result)}</b>. It is pinned.` +
-      `<div class="row"><button class="btn accent" id="reconcile">Reconcile with provider →</button></div>`,
-    () => {
-      $('reconcile').onclick = () => {
-        for (const b of sc.confirmed) series.applyConfirmed(b);
-        simNow += 20;
-        const cmp = comparePin(series, pin, simNow);
-        showBanner(
-          `<div class="step">Step 2 of 2 · <span class="simtag">SIMULATED</span></div>` +
-            `The provider's <b>confirmed</b> minute 2 contains the dip.<br>` +
-            `Then: <b class="c-upper">${headline(cmp.pin.result)}</b><br>Now: <b class="c-lower">${headline(cmp.now.result)}</b><br>` +
-            `The 5m candle's OHLC is <b>${cmp.parentOhlcChanged ? 'different' : 'identical'}</b>, so an ordinary chart would show no change at all.` +
-            `<div class="row"><button class="btn" id="closeBanner">Close</button><button class="btn" id="replay">Replay</button></div>`,
-          () => {
-            $('closeBanner').onclick = hideBanner;
-            $('replay').onclick = startDemo;
-          },
-        );
-        selectTab('pins');
-        renderPins();
-      };
-    },
-  );
+  const tag = (n: number) => `<div class="step">Step ${n} of 4 · <span class="simtag">SIMULATED</span></div>`;
+  const verdictNow = () => {
+    const r = chart.getAnalysis();
+    return r ? `<b class="v ${r.certainty}">${headline(r)}</b>` : '';
+  };
+
+  const step1 = () =>
+    showBanner(
+      tag(1) +
+        `A 5m candle forms from live ticks. The connection dropped during <b>minute 2</b>, so that minute is missing.<br>` +
+        `Answer: ${verdictNow()}. The first touch could be hidden in minute 2, so Tracebar will not guess. 📌 Pinned.` +
+        `<div class="row"><button class="btn accent" id="next">Reconnect: late ticks arrive →</button></div>`,
+      () => ($('next').onclick = step2),
+    );
+  const step2 = () => {
+    for (const t of sc.liveTicks) if (inM2(t.ts)) series.applyTick(t);
+    pins.push(createPin(series, sc.bucketT, 300, sc.upper, sc.lower, simNow));
+    renderPins();
+    showBanner(
+      tag(2) +
+        `The relay replays minute 2 from live ticks, but the ticks of a sharp dip were lost.<br>` +
+        `Answer: ${verdictNow()}. It is the <b>first observed</b> boundary, built from unconfirmed data, so it is not presented as fact. 📌 Pinned.` +
+        `<div class="row"><button class="btn accent" id="next">Provider confirms the minutes →</button></div>`,
+      () => ($('next').onclick = step3),
+    );
+  };
+  const step3 = () => {
+    for (const b of sc.confirmed) series.applyConfirmed(b);
+    simNow += 20;
+    const cmp = comparePin(series, pins[1] as Pin, simNow);
+    renderPins();
+    showBanner(
+      tag(3) +
+        `The provider's <b>confirmed</b> minute 2 contains the dip.<br>` +
+        `Answer: ${verdictNow()}. Was: <b class="v provisional">${headline(cmp.pin.result)}</b>.<br>` +
+        `The 5m candle's OHLC is <b>${cmp.parentOhlcChanged ? 'different' : 'identical'}</b>, so an ordinary chart would show no change. See <b>Then / Now</b>.` +
+        `<div class="row"><button class="btn accent" id="next">Narrow the levels →</button><button class="btn" id="seePins">Open Then / Now</button></div>`,
+      () => {
+        $('next').onclick = step4;
+        $('seePins').onclick = () => selectTab('pins');
+      },
+    );
+  };
+  const step4 = () => {
+    const m1 = series.m1.get(sc.bucketT);
+    if (m1) {
+      const r = m1.h - m1.l;
+      chart.setSelection({ parentT: sc.bucketT, interval: 300, upper: Math.round((m1.h - r * 0.1) * 100) / 100, lower: Math.round((m1.l + r * 0.1) * 100) / 100 });
+    }
+    showBanner(
+      tag(4) +
+        `Now both levels sit inside <b>minute 1</b>'s range.<br>` +
+        `Answer: ${verdictNow()}. A 1m candle does not record which extreme came first, so the honest answer is "ambiguous", not a guess.` +
+        `<div class="row"><button class="btn" id="replay">Replay</button><button class="btn" id="closeBanner">Close</button><button class="btn accent" id="live">Back to live markets</button></div>`,
+      () => {
+        $('replay').onclick = startDemo;
+        $('closeBanner').onclick = hideBanner;
+        $('live').onclick = () => setMode('market');
+      },
+    );
+  };
+  step1();
   selectTab('wcf');
   renderPins();
 }
@@ -501,8 +542,16 @@ function fillPin(el: HTMLElement, cmp: PinComparison): void {
   (el.querySelector('.then-o') as HTMLElement).innerText = o(p.parent);
   (el.querySelector('.now-o') as HTMLElement).innerText = o(cmp.now.parent);
   const alert = el.querySelector('.alert') as HTMLElement;
-  alert.hidden = !cmp.verdictChanged;
-  alert.textContent = cmp.silentChange ? '⚠ Conclusion changed — the candle OHLC is identical' : cmp.verdictChanged ? '⚠ Conclusion changed' : '';
+  const certaintyChanged = cmp.pin.result.certainty !== cmp.now.result.certainty;
+  alert.hidden = !cmp.verdictChanged && !certaintyChanged;
+  alert.className = 'alert' + (cmp.verdictChanged ? '' : ' ok');
+  alert.textContent = cmp.silentChange
+    ? '⚠ Conclusion changed — the candle OHLC is identical'
+    : cmp.verdictChanged
+      ? '⚠ Conclusion changed'
+      : certaintyChanged
+        ? `✓ Same side, certainty now: ${cmp.now.result.certainty}`
+        : '';
   el.classList.toggle('changed', cmp.verdictChanged);
   (el.querySelector('.summary') as HTMLElement).textContent = cmp.summary;
 }

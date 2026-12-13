@@ -262,3 +262,33 @@ test('scale: nice ticks', () => {
   assert.equal(step, 20);
   assert.deepEqual(ticks, [0, 20, 40, 60, 80, 100]);
 });
+
+test('scale: collapsed breaks map real<->virtual and skip closed time', () => {
+  const s = new TimeScale();
+  s.width = 1000;
+  s.setBreaks([{ from: T0 + 600, to: T0 + 3600 }]);
+  assert.equal(s.virt(T0 + 300), T0 + 300);
+  assert.equal(s.virt(T0 + 3600), T0 + 600); // first bar after the break sits right after the last before it
+  assert.equal(s.virt(T0 + 4000), T0 + 1000);
+  assert.equal(s.real(s.virt(T0 + 4000)), T0 + 4000);
+  s.followLatest(T0 + 3600, 0);
+  // the bar before the break is exactly one bar to the left of the bar after it
+  assert.ok(Math.abs(s.barX(T0 + 3600) - s.barX(T0 + 540) - s.spacing) < 1e-9);
+});
+
+test('recovery scenario: missing minute 2 => insufficient; narrow levels => ambiguous', () => {
+  const sc = recoveryScenario(T0 + 10_000);
+  const s = new MarketSeries('SIM');
+  s.setHistory(sc.history);
+  for (const t of sc.liveTicks) if (!(t.ts >= sc.bucketT + 60 && t.ts < sc.bucketT + 120)) s.applyTick(t);
+  const p1 = createPin(s, sc.bucketT, 300, sc.upper, sc.lower, sc.closeTime);
+  assert.equal(p1.result.verdict, 'unknown');
+  assert.equal(p1.result.certainty, 'insufficient');
+  for (const b of sc.confirmed) s.applyConfirmed(b);
+  const m1 = s.m1.get(sc.bucketT)!;
+  const r = m1.h - m1.l;
+  const p2 = createPin(s, sc.bucketT, 300, m1.h - r * 0.1, m1.l + r * 0.1, sc.closeTime + 30);
+  assert.equal(p2.result.verdict, 'ambiguous');
+  assert.equal(p2.result.certainty, 'ambiguous');
+  assert.equal(comparePin(s, p1, sc.closeTime + 30).now.result.certainty, 'confirmed');
+});

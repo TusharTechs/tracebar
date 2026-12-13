@@ -150,7 +150,7 @@ function decide(input: FirstTouchInput): Decision {
         decisiveIndex: i,
         decisiveT: c.t,
         basis: usedProvisional ? 'provisional' : present > 0 ? 'confirmed' : 'none',
-        explanation: `${label} is missing and no boundary was reached before it. The first touch could be hidden in the missing minute.`,
+        explanation: `${cap(label)} is missing and no boundary was reached before it. The first touch could be hidden in the missing minute.`,
       };
     }
     if (c.status !== 'confirmed') usedProvisional = true;
@@ -192,6 +192,10 @@ function decide(input: FirstTouchInput): Decision {
       ? 'Neither boundary reached in the minutes available, but the final minute(s) are missing.'
       : 'Neither boundary reached yet; the candle is still forming.',
   };
+}
+
+function cap(s: string): string {
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 function minuteLabel(i: number): string {
