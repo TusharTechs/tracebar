@@ -7,6 +7,9 @@ export type TickOutcome = 'applied' | 'duplicate' | 'late-ignored' | 'invalid';
 interface OpenMinute {
   firstTs: number;
   lastTs: number;
+  /** Relay sequence of the opening/closing tick (NaN if unknown). */
+  firstSeq: number;
+  lastSeq: number;
   o: number;
   h: number;
   l: number;
@@ -112,6 +115,8 @@ export class MarketSeries {
       m = {
         firstTs: edge ? edge[0] : t,
         lastTs: edge ? edge[1] : stale ? t + 60 : t,
+        firstSeq: NaN,
+        lastSeq: NaN,
         o: existing.o,
         h: existing.h,
         l: existing.l,
@@ -123,7 +128,8 @@ export class MarketSeries {
       this.open.set(t, m);
     }
     if (!m) {
-      m = { firstTs: tick.ts, lastTs: tick.ts, o: tick.price, h: tick.price, l: tick.price, c: tick.price, n: 0, seen: new Set() };
+      const sq0 = hasSeq ? (tick.seq as number) : NaN;
+      m = { firstTs: tick.ts, lastTs: tick.ts, firstSeq: sq0, lastSeq: sq0, o: tick.price, h: tick.price, l: tick.price, c: tick.price, n: 0, seen: new Set() };
       this.open.set(t, m);
       this.pruneOpen(t);
     } else {
@@ -131,12 +137,16 @@ export class MarketSeries {
         this.counters.duplicateTicks++;
         return 'duplicate';
       }
-      if (tick.ts < m.firstTs) {
+      // Order by (timestamp, relay seq). Without seq, equal timestamps fall back to arrival order.
+      const sq = hasSeq ? (tick.seq as number) : NaN;
+      if (tick.ts < m.firstTs || (tick.ts === m.firstTs && sq < m.firstSeq)) {
         m.firstTs = tick.ts;
+        m.firstSeq = sq;
         m.o = tick.price;
       }
-      if (tick.ts >= m.lastTs) {
+      if (tick.ts > m.lastTs || (tick.ts === m.lastTs && !(sq < m.lastSeq))) {
         m.lastTs = tick.ts;
+        m.lastSeq = sq;
         m.c = tick.price;
       }
       if (tick.price > m.h) m.h = tick.price;
@@ -316,6 +326,12 @@ export class AggIndex {
       while (n < this.times.length && (this.times[n] as number) + this.interval <= first.t) n++;
       this.times.splice(0, n);
       this.bars.splice(0, n);
+      // The oldest remaining bucket may have lost children to eviction: recompute it.
+      const k0 = Math.floor(first.t / this.interval) * this.interval;
+      if (this.times[0] === k0) {
+        const a0 = this.compute(k0);
+        if (a0) this.bars[0] = a0;
+      }
     }
   }
 

@@ -70,7 +70,11 @@ export class Hub {
   async ensureHistory(id: string): Promise<Channel> {
     const ch = this.channels.get(id);
     if (!ch) throw new Error('unknown symbol');
-    const stale = Date.now() - ch.loadedAt > 10 * 60_000 && ch.subs.size === 0;
+    // Top up at most every 10 minutes, whether or not anyone is subscribed: a
+    // symbol that sat idle for hours must not be served with a hole.
+    const last = ch.series.m1.last();
+    const behind = !last || Date.now() / 1000 - last.t > 5 * 60;
+    const stale = Date.now() - ch.loadedAt > 10 * 60_000 && (ch.subs.size === 0 || behind);
     if (!ch.loaded || (stale && !this.rest.lowOnCredits)) {
       const p = (async () => {
         const last = ch.series.m1.last();
@@ -83,7 +87,8 @@ export class Hub {
       ch.loaded = p;
       p.catch((e: unknown) => {
         ch.error = e instanceof Error ? e.message : 'history failed';
-        if (!ch.series.m1.size) ch.loaded = null; // allow retry
+        // Never keep a rejected promise: serve what we hold, retry the top-up later.
+        ch.loaded = ch.series.m1.size ? Promise.resolve() : null;
       });
     }
     await ch.loaded;
@@ -154,7 +159,12 @@ export class Hub {
     const every = left === null || left > 300 ? 120_000 : left > 120 ? 300_000 : Infinity;
     for (const ch of this.channels.values()) {
       if (!ch.subs.size || !ch.loaded || this.rest.lowOnCredits) continue;
-      if (this.marketStatus(ch).state === 'closed') continue;
+      if (this.marketStatus(ch).state === 'closed') {
+        // One last confirmation pass after the close, so the session's final
+        // minutes do not stay provisional all night.
+        const lb = ch.series.m1.last();
+        if (!lb || lb.status === 'confirmed' || Date.now() - ch.lastConfirmAt < 120_000) continue;
+      }
       // Catch up faster while recent minutes are missing or still provisional.
       const nowS = Math.floor(Date.now() / 1000 / 60) * 60;
       const recent = ch.series.m1.range(nowS - 10 * 60, nowS - 120);
@@ -164,7 +174,7 @@ export class Hub {
       ch.lastConfirmAt = Date.now();
       try {
         const sinceMin = Math.ceil((Date.now() / 1000 - ch.lastConfirmedT) / 60) + 2;
-        const bars = await this.rest.timeSeries(ch.info.id, Math.min(60, Math.max(4, sinceMin)));
+        const bars = await this.rest.timeSeries(ch.info.id, Math.min(CONFIG.historyBars, Math.max(4, sinceMin)));
         this.applyConfirmed(ch, bars);
       } catch {
         /* status reports provider errors */
@@ -193,6 +203,10 @@ export class Hub {
     const last = ch.series.m1.last();
     const lastDataT = last ? last.t : null;
     if (ch.info.schedule === '24x7') return { state: 'open', source: 'schedule', reason: 'Trades 24/7', lastDataT };
+    if (ch.info.schedule === 'fx' && fxWeekend(new Date())) {
+      // Spot FX closes Fri 17:00 to Sun 17:00 New York. Any quotes in this window are not a live market.
+      return { state: 'closed', source: 'schedule', reason: 'Weekend — FX market closed (reopens Sun 17:00 New York)', lastDataT };
+    }
     if (ch.providerOpen !== null && Date.now() - ch.providerOpenAt < 45 * 60_000) {
       return { state: ch.providerOpen ? 'open' : 'closed', source: 'provider', reason: ch.providerOpen ? 'Provider reports market open' : 'Provider reports market closed', lastDataT };
     }
@@ -329,4 +343,12 @@ export function parseViewDef(x: unknown): ViewDef | null {
   if (parentT < nowS - 30 * 86400 || parentT > nowS + 600) return null;
   if (typeof upper !== 'number' || typeof lower !== 'number' || !Number.isFinite(upper) || !Number.isFinite(lower) || !(upper > lower) || lower <= 0) return null;
   return { symbol: sym.id, interval, parentT, upper, lower };
+}
+
+/** Spot FX weekly close: Friday 17:00 to Sunday 17:00 America/New_York. */
+export function fxWeekend(now: Date): boolean {
+  const ny = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: 'numeric', hour12: false }).formatToParts(now);
+  const wd = ny.find((p) => p.type === 'weekday')?.value ?? '';
+  const h = Number(ny.find((p) => p.type === 'hour')?.value ?? 0) % 24;
+  return wd === 'Sat' || (wd === 'Fri' && h >= 17) || (wd === 'Sun' && h < 17);
 }

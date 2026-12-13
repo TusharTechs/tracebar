@@ -305,3 +305,40 @@ test('series: a tick arriving after its minute was pruned only widens high/low',
   assert.equal(b.c, 12);
   assert.equal(b.l, 9);
 });
+
+test('series: equal-timestamp ticks are ordered by relay seq, not arrival', () => {
+  const s = new MarketSeries('X');
+  s.applyTick({ ts: T0, price: 100, seq: 1 });
+  s.applyTick({ ts: T0, price: 102, seq: 3 });
+  s.applyTick({ ts: T0, price: 101, seq: 2 }); // late arrival, earlier seq
+  s.applyTick({ ts: T0, price: 99, seq: 0 }); // even earlier: becomes the open
+  const b = s.m1.get(T0)!;
+  assert.equal(b.c, 102);
+  assert.equal(b.o, 99);
+});
+
+test('aggregation: oldest bucket is recomputed after capacity eviction', () => {
+  const s = new MarketSeries('X', 100);
+  s.agg(300);
+  for (let k = 0; k < 140; k++) s.applyConfirmed({ t: T0 + k * 60, o: 100 + k, h: 101 + k, l: 99 + k, c: 100 + k });
+  const fresh = new MarketSeries('Y', 1000);
+  for (const b of s.m1.all()) fresh.applyConfirmed(b);
+  assert.deepEqual(
+    s.agg(300).all().map((b) => [b.t, b.o, b.present, b.openUnknown]),
+    fresh.agg(300).all().map((b) => [b.t, b.o, b.present, b.openUnknown]),
+  );
+});
+
+test('then/now: a pending pin that closes with no new data is "resolved", not "changed"', () => {
+  const s = new MarketSeries('X');
+  const P = T0 + 3000 * 60 - ((T0 + 3000 * 60) % 300);
+  for (let k = 0; k < 5; k++) s.applyConfirmed({ t: P + k * 60, o: 100, h: 100.5, l: 99.5, c: 100 });
+  const pin = createPin(s, P, 300, 110, 90, P + 200);
+  assert.equal(pin.result.verdict, 'pending');
+  const cmp = comparePin(s, pin, P + 400);
+  assert.equal(cmp.now.result.verdict, 'neither');
+  assert.equal(cmp.verdictChanged, false);
+  assert.equal(cmp.silentChange, false);
+  assert.equal(cmp.resolved, true);
+  assert.throws(() => comparePin(new MarketSeries('Z'), pin, P + 400));
+});

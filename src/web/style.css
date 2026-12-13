@@ -154,5 +154,13 @@ code { font-family: var(--mono); font-size: 11px; color: var(--text); }
   .seg.syms button { flex: 1; }
   .golive { right: 12px; }
   .hint-chip { font-size: 11px; bottom: 34px; white-space: normal; text-align: center; width: max-content; max-width: 86%; }
+  /* Phone: the page scrolls; the chart keeps a fixed height and the analysis panel gets its full height below it. */
+  html, body { height: auto; overflow: auto; }
+  body { min-height: 0; }
+  .layout { flex: none; overflow: visible; }
+  .chart, .chart-wrap { height: 56vh; min-height: 300px; flex: none; }
+  .side { overflow: visible; min-height: auto; }
+  .tab { overflow: visible; }
+  .seg button, .btn { min-height: 36px; }
 }
 .pin .alert.ok { background: rgba(38,166,154,.12); color: var(--up); }

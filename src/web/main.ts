@@ -24,7 +24,8 @@ const SEED = 20261213;
 const SYMBOLS = ['BTC/USD', 'EUR/USD', 'AAPL', 'SPY'];
 const DECIMALS: Record<string, number> = { 'BTC/USD': 2, 'EUR/USD': 5, AAPL: 2, SPY: 2 };
 // Closed sessions to collapse (seconds). Crypto trades 24/7, so its gaps are real missing data.
-const COLLAPSE: Record<string, number> = { 'BTC/USD': 0, 'EUR/USD': 60 * 60, AAPL: 30 * 60, SPY: 30 * 60 };
+// Thresholds are well above any plausible in-session outage, so real outages stay visible as amber gaps.
+const COLLAPSE: Record<string, number> = { 'BTC/USD': 0, 'EUR/USD': 6 * 3600, AAPL: 2 * 3600, SPY: 2 * 3600 };
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 type Kind = 'market' | 'lab' | 'demo';
@@ -49,6 +50,36 @@ interface Session {
 
 let session: Session | null = null;
 let pins: Pin[] = [];
+// Market-mode pins survive symbol switches and reloads (per symbol, max 20 each).
+// Simulated sessions never persist pins.
+const PIN_KEY = 'tracebar.pins.v1';
+const marketPins: Record<string, Pin[]> = loadStoredPins();
+let shareEvidence: string | null = null;
+
+function loadStoredPins(): Record<string, Pin[]> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PIN_KEY) ?? '{}') as unknown;
+    const out: Record<string, Pin[]> = {};
+    if (raw && typeof raw === 'object') {
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (Array.isArray(v)) out[k] = (v as Pin[]).filter((p) => p && p.symbol === k && Number.isFinite(p.parentT) && p.result && Array.isArray(p.children)).slice(-20);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function savePins(): void {
+  if (session?.kind !== 'market') return;
+  marketPins[session.symbol] = pins.slice(-20);
+  try {
+    localStorage.setItem(PIN_KEY, JSON.stringify(marketPins));
+  } catch {
+    /* storage full or disabled: pins stay for this page view */
+  }
+}
 let interval = 60;
 let symbol = 'BTC/USD';
 let speed = 10;
@@ -126,6 +157,9 @@ function startMarket(sym: string): void {
         const last = series.m1.last();
         const since = last ? last.t - 15 * 60 : undefined;
         logEvent('Reconnected; reconciling recent minutes', 'state');
+        // Buffer live ticks until the snapshot lands, then replay only those
+        // newer than its sequence watermark (the snapshot already has the rest).
+        loaded = false;
         void load(since);
       }
     },
@@ -137,6 +171,12 @@ function startMarket(sym: string): void {
       apply(snap, since === undefined);
     } catch (e) {
       if (abort.signal.aborted) return;
+      if (!loaded && series.m1.size) {
+        // Reconciliation failed: keep the chart live with what we buffered.
+        loaded = true;
+        for (const t of buffer) if (t.q > watermark) series.applyTick({ ts: t.t, price: t.p, seq: t.q });
+        buffer.length = 0;
+      }
       s.error = e instanceof Error ? e.message : 'Failed to load history';
       renderStatus();
       if (!series.m1.size)
@@ -176,6 +216,7 @@ function startMarket(sym: string): void {
   }
 
   session = s;
+  pins = (marketPins[sym] ?? []).slice();
   r.subscribe(sym);
   wireChart(chart);
   void load();
@@ -358,6 +399,7 @@ function teardown(): void {
   renderPins();
   $('log').innerHTML = '';
   $('shareOut').hidden = true;
+  shareEvidence = null;
   r2d.length = 0;
   pendingRecvAt = 0;
 }
@@ -429,17 +471,30 @@ function renderAnalysis(r: FirstTouchResult | null): void {
   if (document.activeElement !== up) up.value = String(sel.upper);
   if (document.activeElement !== lo) lo.value = String(sel.lower);
   $('shareBtn').hidden = s.kind !== 'market';
+  if (shareEvidence !== null && shareEvidence !== r.evidence) {
+    // The answer on screen changed (levels, candle or data): the old comparison no longer applies.
+    shareEvidence = null;
+    $('shareOut').textContent = 'The analysis changed since that link was made. Press "API link" again to compare with the server.';
+  }
+  const pinned = pins.some((p) => p.parentT === sel.parentT && p.upper === sel.upper && p.lower === sel.lower && p.result.evidence === r.evidence);
+  const pb = $<HTMLButtonElement>('pinBtn');
+  pb.disabled = pinned;
+  pb.textContent = pinned ? '📌 Pinned ✓' : r.certainty === 'provisional' || r.certainty === 'pending' ? '📌 Pin this live answer' : '📌 Pin (Then / Now)';
   const kids = s.series.children(sel.parentT, sel.interval);
   drawMini($<HTMLCanvasElement>('miniWcf'), kids as (MiniBar | undefined)[], { upper: sel.upper, lower: sel.lower, decisiveIndex: r.decisiveIndex });
 }
 
-function onBoundInput(): void {
+function onBoundInput(commit = false): void {
   const s = session;
   const sel = s?.chart.getSelection();
   if (!s || !sel) return;
   const u = parseFloat($<HTMLInputElement>('upper').value);
   const l = parseFloat($<HTMLInputElement>('lower').value);
-  if (Number.isFinite(u) && Number.isFinite(l) && u > l) s.chart.setSelection({ ...sel, upper: u, lower: l });
+  if (!Number.isFinite(u) || !Number.isFinite(l) || u === l) return;
+  // While typing, apply only valid pairs; on commit (blur/Enter) accept either
+  // order: the higher value becomes the upper boundary.
+  if (!commit && u < l) return;
+  s.chart.setSelection({ ...sel, upper: Math.max(u, l), lower: Math.min(u, l) });
 }
 
 function tryLatest(): void {
@@ -469,6 +524,7 @@ async function shareView(): Promise<void> {
     if (!res.ok || !j.url) throw new Error(j.error ?? `HTTP ${res.status}`);
     const local = s.chart.getAnalysis();
     const agree = local?.evidence === j.view?.evidenceRevision;
+    shareEvidence = local?.evidence ?? null;
     const abs = new URL(j.url, location.href).toString();
     out.innerHTML =
       `<a href="${escapeHtml(abs)}" target="_blank" rel="noopener">${escapeHtml(abs)}</a><br>` +
@@ -510,6 +566,7 @@ function renderPins(): void {
         <p class="summary"></p>`;
       (el.querySelector('.x') as HTMLButtonElement).onclick = () => {
         pins = pins.filter((x) => x !== p);
+        savePins();
         renderPins();
       };
       (el.querySelector('.link') as HTMLButtonElement).onclick = () => {
@@ -523,6 +580,8 @@ function renderPins(): void {
     });
   }
   pins.forEach((p, i) => fillPin(list.children[i] as HTMLElement, comparePin(s.series, p, s.now())));
+  // Keep the Pin button state in step with the pin list.
+  if (session) renderAnalysis(session.chart.getAnalysis());
 }
 
 function fillPin(el: HTMLElement, cmp: PinComparison): void {
@@ -543,15 +602,17 @@ function fillPin(el: HTMLElement, cmp: PinComparison): void {
   (el.querySelector('.now-o') as HTMLElement).innerText = o(cmp.now.parent);
   const alert = el.querySelector('.alert') as HTMLElement;
   const certaintyChanged = cmp.pin.result.certainty !== cmp.now.result.certainty;
-  alert.hidden = !cmp.verdictChanged && !certaintyChanged;
+  alert.hidden = !cmp.verdictChanged && !certaintyChanged && !cmp.resolved;
   alert.className = 'alert' + (cmp.verdictChanged ? '' : ' ok');
   alert.textContent = cmp.silentChange
     ? '⚠ Conclusion changed — the candle OHLC is identical'
     : cmp.verdictChanged
       ? '⚠ Conclusion changed'
-      : certaintyChanged
-        ? `✓ Same side, certainty now: ${cmp.now.result.certainty}`
-        : '';
+      : cmp.resolved
+        ? '✓ Candle closed — no data changed'
+        : certaintyChanged
+          ? `✓ Same side, certainty now: ${cmp.now.result.certainty}`
+          : '';
   el.classList.toggle('changed', cmp.verdictChanged);
   (el.querySelector('.summary') as HTMLElement).textContent = cmp.summary;
 }
@@ -750,8 +811,17 @@ function init(): void {
   $('tryDemo').addEventListener('click', startDemo);
   $('tryWcf').addEventListener('click', tryLatest);
   $('golive').addEventListener('click', () => session?.chart.scrollToLatest());
-  $('upper').addEventListener('input', onBoundInput);
-  $('lower').addEventListener('input', onBoundInput);
+  for (const id of ['upper', 'lower']) {
+    $(id).addEventListener('input', () => onBoundInput(false));
+    $(id).addEventListener('change', () => {
+      onBoundInput(true);
+      const sel = session?.chart.getSelection();
+      if (sel) {
+        $<HTMLInputElement>('upper').value = String(sel.upper);
+        $<HTMLInputElement>('lower').value = String(sel.lower);
+      }
+    });
+  }
   $('clearSel').addEventListener('click', () => session?.chart.setSelection(null));
   $('shareBtn').addEventListener('click', () => void shareView());
   $('pinBtn').addEventListener('click', () => {
@@ -759,6 +829,7 @@ function init(): void {
     const sel = s?.chart.getSelection();
     if (!s || !sel) return;
     pins.push(createPin(s.series, sel.parentT, sel.interval, sel.upper, sel.lower, s.now()));
+    savePins();
     renderPins();
     selectTab('pins');
   });

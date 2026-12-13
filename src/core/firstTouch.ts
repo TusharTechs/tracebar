@@ -149,7 +149,8 @@ function decide(input: FirstTouchInput): Decision {
         verdict: 'unknown',
         decisiveIndex: i,
         decisiveT: c.t,
-        basis: usedProvisional ? 'provisional' : present > 0 ? 'confirmed' : 'none',
+        // Evidence used = minutes before the missing one only.
+        basis: i === 0 ? 'none' : usedProvisional ? 'provisional' : 'confirmed',
         explanation: `${cap(label)} is missing and no boundary was reached before it. The first touch could be hidden in the missing minute.`,
       };
     }
@@ -173,7 +174,10 @@ function decide(input: FirstTouchInput): Decision {
         decisiveIndex: i,
         decisiveT: c.t,
         basis,
-        explanation: `${which} boundary reached first, in ${label}${i > 0 ? `; minutes 1–${i} reached neither` : ''}.`,
+        explanation:
+          `${which} boundary ${basis === 'confirmed' ? 'reached' : 'observed'} first, in ${label}` +
+          (i === 1 ? '; minute 1 reached neither' : i > 1 ? `; minutes 1–${i} reached neither` : '') +
+          (basis === 'confirmed' ? '.' : '. Based on live minutes the provider has not confirmed yet.'),
       };
     }
   }

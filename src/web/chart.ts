@@ -203,8 +203,18 @@ export class TracebarChart {
   setInterval(interval: number): void {
     if (interval === this.time.interval) return;
     // Keep the center of the view on the same moment.
+    const centerV = this.time.virt(this.time.xToTime(this.time.width / 2));
     this.time.setInterval(interval);
+    this.time.rightT = centerV + (this.time.width / 2 / this.time.spacing) * interval;
     if (this.following) this.scrollToLatest();
+    else {
+      // Never leave the viewport entirely outside the data.
+      const first = this.series.m1.first();
+      const last = this.series.m1.last();
+      const { from, to } = this.time.visibleRange();
+      if (last && from > last.t) this.scrollToLatest();
+      else if (first && to < first.t) this.time.rightT = this.time.virt(first.t) + this.time.width / this.time.spacing * interval * 0.8;
+    }
     this.invalidate();
     this.emit('interval', interval);
     this.emitViewport();
@@ -366,10 +376,14 @@ export class TracebarChart {
     const m1 = this.series.m1;
     if (m1.size === this.breaksForSize) return;
     this.breaksForSize = m1.size;
+    // Snap break edges inward to 5-minute boundaries so 1m and 5m candles stay
+    // on a uniform grid (no overlapping bars, barAt(barX(t)) === t).
+    const Q = 300;
     const br = m1
       .gaps()
       .filter((g) => g.to - g.from + 60 >= this.collapseOver)
-      .map((g) => ({ from: g.from, to: g.to + 60 }));
+      .map((g) => ({ from: Math.ceil(g.from / Q) * Q, to: Math.floor((g.to + 60) / Q) * Q }))
+      .filter((b) => b.to > b.from);
     this.time.setBreaks(br);
   }
 
@@ -448,8 +462,10 @@ export class TracebarChart {
     const a = Math.max(first.t, Math.floor(from / 60) * 60);
     const b = Math.min(last.t, Math.floor(to / 60) * 60);
     if (b <= a) return [];
-    // Ignore the still-forming minute region at the live edge.
-    const gaps = m1.gaps({ from: a, to: b });
+    // Grace period at the live edge: a minute that closed less than 90 s ago may
+    // simply not have arrived yet (provider delay). It is pending, not missing.
+    const graceT = this.clock() - 90;
+    const gaps = m1.gaps({ from: a, to: b }).filter((g) => g.to + 60 <= graceT);
     // Collapsed breaks (closed sessions) are not missing data.
     return (this.collapseOver ? gaps.filter((g) => g.to - g.from + 60 < this.collapseOver) : gaps).slice(0, 200);
   }
@@ -958,7 +974,7 @@ export class TracebarChart {
     const end = (e: PointerEvent) => {
       const d = this.drag;
       this.pointers.delete(e.pointerId);
-      if (d?.kind === 'pan' && !d.moved && performance.now() - d.t0 < 500) {
+      if (e.type === 'pointerup' && d?.kind === 'pan' && !d.moved && performance.now() - d.t0 < 500) {
         const p = this.local(e);
         const t = this.time.barAt(p.x);
         const bar = this.barAtTime(t, this.time.interval) ?? null;

@@ -2,9 +2,9 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
-import { extname, join, normalize, resolve } from 'node:path';
+import { extname, join, normalize, resolve, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { gzipSync } from 'node:zlib';
+import { gzip } from 'node:zlib';
 import { WebSocketServer, WebSocket } from 'ws';
 import { CONFIG, SYMBOLS, findSymbol } from './config.ts';
 import { Hub, parseViewDef } from './hub.ts';
@@ -48,10 +48,13 @@ setInterval(() => {
 }, 60_000).unref();
 
 function clientIp(req: IncomingMessage): string {
-  // Behind CloudFront: first hop of X-Forwarded-For is the viewer.
+  // The origin only accepts connections from CloudFront (security group), and
+  // CloudFront APPENDS the viewer address to any X-Forwarded-For the client
+  // sent. Earlier entries are client-controlled, so trust only the last one.
   const xff = req.headers['x-forwarded-for'];
-  const first = (Array.isArray(xff) ? xff[0] : xff)?.split(',')[0]?.trim();
-  return first || req.socket.remoteAddress || 'unknown';
+  const raw = Array.isArray(xff) ? xff.join(',') : xff;
+  const last = raw?.split(',').pop()?.trim();
+  return last || req.socket.remoteAddress || 'unknown';
 }
 
 // ---------------- views ----------------
@@ -61,13 +64,22 @@ const MAX_VIEWS = 1000;
 function json(req: IncomingMessage, res: ServerResponse, code: number, body: unknown, cache = 'no-store'): void {
   const raw = Buffer.from(JSON.stringify(body));
   const gz = raw.length > 2048 && /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''));
-  res.writeHead(code, {
+  const headers = {
     ...SECURITY_HEADERS,
     'content-type': 'application/json; charset=utf-8',
     'cache-control': cache,
     ...(gz ? { 'content-encoding': 'gzip', vary: 'accept-encoding' } : {}),
+  };
+  if (!gz) {
+    res.writeHead(code, headers).end(raw);
+    return;
+  }
+  // Compress on the libuv thread pool, not the event loop.
+  gzip(raw, { level: 6 }, (err, out) => {
+    if (res.destroyed) return;
+    if (err) res.writeHead(code, { ...headers, 'content-encoding': 'identity' }).end(raw);
+    else res.writeHead(code, headers).end(out);
   });
-  res.end(gz ? gzipSync(raw) : raw);
 }
 
 async function readBody(req: IncomingMessage, max = 2048): Promise<unknown> {
@@ -170,7 +182,9 @@ const server = createServer(async (req, res) => {
       return;
     }
     let p = normalize(join(root, decodeURIComponent(url.pathname)));
-    if (!p.startsWith(root)) {
+    // Stay inside root (with separator, so a sibling like dist-old is refused)
+    // and never serve the server bundle or source maps.
+    if ((p !== root && !p.startsWith(root + sep)) || /\.(cjs|map)$/i.test(p)) {
       res.writeHead(403).end();
       return;
     }

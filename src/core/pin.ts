@@ -51,8 +51,10 @@ export interface PinComparison {
   verdictChanged: boolean;
   decisiveMinuteChanged: boolean;
   basisChanged: boolean;
-  /** The headline case: conclusion changed, parent OHLC did not. */
+  /** The headline case: conclusion changed because data changed, parent OHLC did not. */
   silentChange: boolean;
+  /** A pending answer resolved because the candle closed, with no data changed. */
+  resolved: boolean;
   summary: string;
 }
 
@@ -96,6 +98,7 @@ export function createPin(series: MarketSeries, parentT: number, interval: numbe
 }
 
 export function comparePin(series: MarketSeries, pin: Pin, nowSec: number): PinComparison {
+  if (pin.symbol !== series.symbol) throw new Error(`Pin is for ${pin.symbol}, not ${series.symbol}`);
   const parentNow = snap(pin.interval === 60 ? series.m1.get(pin.parentT) : series.agg(pin.interval).get(pin.parentT));
   const childrenNow = series.children(pin.parentT, pin.interval).map(snap);
   const result = analyze(series, pin.parentT, pin.interval, pin.upper, pin.lower, nowSec);
@@ -113,13 +116,20 @@ export function comparePin(series: MarketSeries, pin: Pin, nowSec: number): PinC
   const parentOhlcChanged = !sameOhlc(pin.parent, parentNow);
   // A move from provisional to confirmed with the same side is not a change of conclusion,
   // but the certainty change is reported via basisChanged.
-  const verdictChanged = pin.result.verdict !== result.verdict;
+  // Only data can change a conclusion. If no minute changed, a different verdict
+  // means the clock moved (a pending candle closed): that is a resolution.
+  const dataChanged = childChanges.some((c) => c !== 'same');
+  const verdictDiffers = pin.result.verdict !== result.verdict;
+  const verdictChanged = verdictDiffers && dataChanged;
+  const resolved = verdictDiffers && !dataChanged;
   const decisiveMinuteChanged = pin.result.decisiveIndex !== result.decisiveIndex;
   const basisChanged = pin.result.basis !== result.basis;
   const silentChange = verdictChanged && !parentOhlcChanged && !!parentNow;
 
   const parts: string[] = [];
-  if (verdictChanged) {
+  if (resolved) {
+    parts.push(`The candle closed: ${headline(pin.result)} → ${headline(result)}. No data changed.`);
+  } else if (verdictChanged) {
     parts.push(`Conclusion changed: ${headline(pin.result)} → ${headline(result)}.`);
   } else if (decisiveMinuteChanged) {
     parts.push(`Same conclusion (${headline(result)}), but the deciding minute moved from ${pin.result.decisiveIndex + 1} to ${result.decisiveIndex + 1}.`);
@@ -146,6 +156,7 @@ export function comparePin(series: MarketSeries, pin: Pin, nowSec: number): PinC
     decisiveMinuteChanged,
     basisChanged,
     silentChange,
+    resolved,
     summary: parts.join(' '),
   };
 }
