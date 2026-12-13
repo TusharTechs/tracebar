@@ -21,6 +21,10 @@ export interface ChartOptions {
   clock?: () => number;
   /** Bars kept to the right of the latest bar when following live. */
   rightOffsetBars?: number;
+  /** Label of the data source, reported by inspect(). */
+  source?: string;
+  /** Minimum price decimals (e.g. 5 for EUR/USD). */
+  priceDecimals?: number;
 }
 
 export interface Marker {
@@ -48,7 +52,9 @@ export interface RenderMetrics {
   frames: number;
   lastMs: number;
   avgMs: number;
+  p50Ms: number;
   p95Ms: number;
+  p99Ms: number;
   barsDrawn: number;
 }
 
@@ -59,6 +65,7 @@ type Events = {
   analysis: FirstTouchResult | null;
   viewport: { from: number; to: number; following: boolean };
   interval: number;
+  render: { ms: number };
 };
 type Handler<K extends keyof Events> = (e: Events[K]) => void;
 
@@ -99,6 +106,8 @@ export class TracebarChart {
   private result: FirstTouchResult | null = null;
   private markers: Marker[] = [];
   private decimals = 2;
+  private minDecimals = 2;
+  private source = 'unspecified';
   private frameTimes: number[] = [];
   private frames = 0;
   private barsDrawn = 0;
@@ -117,6 +126,9 @@ export class TracebarChart {
     this.theme = { ...DARK, ...o.theme };
     this.clock = o.clock ?? (() => Date.now() / 1000);
     this.rightOffset = o.rightOffsetBars ?? 6;
+    this.minDecimals = o.priceDecimals ?? 2;
+    this.decimals = this.minDecimals;
+    this.source = o.source ?? 'unspecified';
     this.time.interval = o.interval ?? 60;
 
     this.root = document.createElement('div');
@@ -253,7 +265,6 @@ export class TracebarChart {
     const w = Math.max(1, Math.floor(r.width));
     const h = Math.max(1, Math.floor(r.height));
     if (w === this.cssW && h === this.cssH && dpr === this.dpr) return;
-    const keepRightGap = this.time.width ? this.time.width - this.time.timeToX(this.time.rightT) : 0;
     this.cssW = w;
     this.cssH = h;
     this.dpr = dpr;
@@ -263,7 +274,6 @@ export class TracebarChart {
     }
     this.time.width = Math.max(10, w - AXIS_W);
     this.price.height = Math.max(10, h - AXIS_H);
-    void keepRightGap;
     if (this.following) this.scrollToLatest();
     this.invalidate();
   }
@@ -271,13 +281,8 @@ export class TracebarChart {
   metrics(): RenderMetrics {
     const a = this.frameTimes.slice().sort((x, y) => x - y);
     const avg = a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0;
-    return {
-      frames: this.frames,
-      lastMs: this.frameTimes.at(-1) ?? 0,
-      avgMs: avg,
-      p95Ms: a.length ? (a[Math.min(a.length - 1, Math.floor(a.length * 0.95))] as number) : 0,
-      barsDrawn: this.barsDrawn,
-    };
+    const q = (p: number) => (a.length ? (a[Math.min(a.length - 1, Math.floor((a.length - 1) * p))] as number) : 0);
+    return { frames: this.frames, lastMs: this.frameTimes.at(-1) ?? 0, avgMs: avg, p50Ms: q(0.5), p95Ms: q(0.95), p99Ms: q(0.99), barsDrawn: this.barsDrawn };
   }
 
   /**
@@ -301,6 +306,7 @@ export class TracebarChart {
     const ch = this.crosshairInfo();
     return {
       version: 1,
+      source: this.source,
       symbol: this.series.symbol,
       interval: iv,
       revision: this.series.revision,
@@ -320,7 +326,7 @@ export class TracebarChart {
       crosshair: ch ? { t: ch.t, price: round(ch.price, this.decimals), bar: ch.bar ? barJson(ch.bar) : null } : null,
       selection: this.selection ? { ...this.selection } : null,
       analysis: this.result
-        ? { verdict: this.result.verdict, basis: this.result.basis, decisiveIndex: this.result.decisiveIndex, present: this.result.present, expected: this.result.expected, explanation: this.result.explanation }
+        ? { verdict: this.result.verdict, certainty: this.result.certainty, basis: this.result.basis, decisiveMinute: this.result.decisiveIndex >= 0 ? this.result.decisiveIndex + 1 : null, present: this.result.present, expected: this.result.expected, reason: this.result.explanation, evidenceRevision: this.result.evidence }
         : null,
       counters: { ...this.series.counters },
       render: this.metrics(),
@@ -444,6 +450,7 @@ export class TracebarChart {
     const dt = performance.now() - t0;
     this.frames++;
     this.frameTimes.push(dt);
+    this.emit('render', { ms: dt });
     if (this.frameTimes.length > 240) this.frameTimes.shift();
   }
 
@@ -485,7 +492,7 @@ export class TracebarChart {
     }
     this.autoscale(bars);
     const pt = niceTicks(this.price.min, this.price.max, Math.max(2, Math.floor(ph / 56)));
-    this.decimals = Math.max(2, decimalsFor(pt.step));
+    this.decimals = Math.max(this.minDecimals, decimalsFor(pt.step));
     const tz = -new Date().getTimezoneOffset() * 60;
     const tt = timeTicks(this.time, 90, tz);
 
@@ -601,57 +608,72 @@ export class TracebarChart {
     ctx.textBaseline = 'alphabetic';
   }
 
+  /**
+   * Candles are laid out in DEVICE pixels: integer wick and body positions,
+   * body width chosen so the wick is exactly centred. No half-pixel blur at
+   * any devicePixelRatio.
+   */
   private drawCandles(ctx: CanvasRenderingContext2D, bars: readonly Bar[]): void {
     const th = this.theme;
+    const dpr = this.dpr;
     const sp = this.time.spacing;
-    const bodyW = Math.max(1, Math.floor(sp * 0.72));
-    const half = bodyW / 2;
+    const wickW = Math.max(1, Math.floor(dpr));
+    let bodyW = Math.max(wickW, Math.floor(sp * 0.72 * dpr));
+    if ((bodyW - wickW) % 2) bodyW -= 1;
+    const side = (bodyW - wickW) / 2;
     const now = this.clock();
-    const groups: Record<string, { wick: Path2D; body: Path2D; hollow: Path2D }> = {
+    const groups = {
       up: { wick: new Path2D(), body: new Path2D(), hollow: new Path2D() },
       down: { wick: new Path2D(), body: new Path2D(), hollow: new Path2D() },
     };
     const incomplete: number[] = [];
     for (const b of bars) {
       const xc = this.time.barX(b.t);
-      const x = Math.round(xc);
-      const up = b.c >= b.o;
-      const g = groups[up ? 'up' : 'down'] as { wick: Path2D; body: Path2D; hollow: Path2D };
-      const yh = this.price.priceToY(b.h);
-      const yl = this.price.priceToY(b.l);
-      const yo = this.price.priceToY(b.o);
-      const yc = this.price.priceToY(b.c);
-      const top = Math.round(Math.min(yo, yc));
-      const bh = Math.max(1, Math.round(Math.abs(yo - yc)));
-      g.wick.rect(x - 0.5 + (bodyW % 2 ? 0 : 0), Math.round(yh), 1, Math.max(1, Math.round(yl - yh)));
-      const bx = Math.round(xc - half);
-      if (b.status === 'provisional') g.hollow.rect(bx + 0.5, top + 0.5, Math.max(0, bodyW - 1), Math.max(0, bh - 1));
-      else g.body.rect(bx, top, bodyW, bh);
+      const xd = Math.round(xc * dpr) - Math.floor(wickW / 2);
+      const g = b.c >= b.o ? groups.up : groups.down;
+      const yh = Math.round(this.price.priceToY(b.h) * dpr);
+      const yl = Math.round(this.price.priceToY(b.l) * dpr);
+      const yo = Math.round(this.price.priceToY(b.o) * dpr);
+      const yc = Math.round(this.price.priceToY(b.c) * dpr);
+      const top = Math.min(yo, yc);
+      const bh = Math.max(wickW, Math.abs(yo - yc));
+      const bx = xd - side;
+      if (b.status === 'provisional' && bodyW >= 3 * wickW) {
+        // Hollow body: wick only outside the body so the outline stays readable.
+        g.wick.rect(xd, yh, wickW, Math.max(0, top - yh));
+        g.wick.rect(xd, top + bh, wickW, Math.max(0, yl - top - bh));
+        g.hollow.rect(bx + wickW / 2, top + wickW / 2, bodyW - wickW, Math.max(0, bh - wickW));
+      } else {
+        g.wick.rect(xd, yh, wickW, Math.max(wickW, yl - yh));
+        g.body.rect(bx, top, bodyW, bh);
+      }
       const agg = b as Partial<AggBar>;
       if (agg.expected && agg.present !== undefined && agg.present < agg.expected) {
         const forming = b.t + this.time.interval > now && !agg.openUnknown;
-        if (!forming) incomplete.push(x);
+        if (!forming) incomplete.push(xc);
       }
     }
     this.barsDrawn = bars.length;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     for (const k of ['up', 'down'] as const) {
-      const g = groups[k] as { wick: Path2D; body: Path2D; hollow: Path2D };
+      const g = groups[k];
       const solid = k === 'up' ? th.up : th.down;
       const prov = k === 'up' ? th.upProvisional : th.downProvisional;
       ctx.fillStyle = solid;
       ctx.fill(g.wick);
       ctx.fill(g.body);
       ctx.fillStyle = prov;
-      ctx.globalAlpha = 0.25;
+      ctx.globalAlpha = 0.18;
       ctx.fill(g.hollow);
       ctx.globalAlpha = 1;
-      ctx.strokeStyle = prov;
-      ctx.lineWidth = 1;
-      ctx.setLineDash(bodyW >= 5 ? [2, 2] : []);
+      ctx.strokeStyle = solid;
+      ctx.lineWidth = wickW;
+      ctx.setLineDash(bodyW >= 6 * wickW ? [2 * wickW, 2 * wickW] : []);
       ctx.stroke(g.hollow);
       ctx.setLineDash([]);
     }
-    // incomplete aggregate markers
+    ctx.restore();
     if (incomplete.length) {
       ctx.fillStyle = th.warn;
       const y = this.price.height - 6;
@@ -1000,6 +1022,7 @@ function d0Safe(d: number): number {
 
 export interface ChartSnapshot {
   version: 1;
+  source: string;
   symbol: string;
   interval: number;
   revision: number;
@@ -1010,7 +1033,7 @@ export interface ChartSnapshot {
   lastBar: ReturnType<typeof barJson> | null;
   crosshair: { t: number; price: number; bar: ReturnType<typeof barJson> | null } | null;
   selection: Selection | null;
-  analysis: { verdict: string; basis: string; decisiveIndex: number; present: number; expected: number; explanation: string } | null;
+  analysis: { verdict: string; certainty: string; basis: string; decisiveMinute: number | null; present: number; expected: number; reason: string; evidenceRevision: string } | null;
   counters: Record<string, number>;
   render: RenderMetrics;
 }

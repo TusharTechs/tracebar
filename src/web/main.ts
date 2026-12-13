@@ -4,105 +4,246 @@ import type { FeedEvent } from '../core/engine.ts';
 import { MarketModel, SimFeed, CLEAN, ROUGH } from '../core/simulator.ts';
 import { createPin, comparePin } from '../core/pin.ts';
 import type { Pin, PinComparison } from '../core/pin.ts';
-import { VERDICT_LABEL } from '../core/firstTouch.ts';
+import { headline } from '../core/firstTouch.ts';
 import type { FirstTouchResult } from '../core/firstTouch.ts';
 import { recoveryScenario } from '../core/fixtures.ts';
 import { createChart, fmtFullTime, fmtPrice } from './chart.ts';
-import type { TracebarChart } from './chart.ts';
+import type { ChartSnapshot, TracebarChart } from './chart.ts';
 import { drawMini } from './mini.ts';
 import type { MiniBar } from './mini.ts';
+import { RelayClient, fetchSnapshot } from './realfeed.ts';
+import type { ConnState, MarketStatus, RelayMessage, Snapshot } from './realfeed.ts';
 
 /**
- * Demo host. Wires the core (series, feed controller, simulator) to the chart
- * and side panels. Two sessions: a live simulated feed, and a scripted
- * recovery demo. Switching sessions destroys and recreates the chart.
+ * Demo host. Markets mode streams real Twelve Data through the relay.
+ * Reliability Lab runs the deterministic simulator (always labeled SIMULATED).
+ * Every session switch destroys and recreates the chart.
  */
 
 const SEED = 20261213;
+const SYMBOLS = ['BTC/USD', 'EUR/USD', 'AAPL', 'SPY'];
+const DECIMALS: Record<string, number> = { 'BTC/USD': 2, 'EUR/USD': 5, AAPL: 2, SPY: 2 };
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
+type Kind = 'market' | 'lab' | 'demo';
+
 interface Session {
+  kind: Kind;
+  source: 'twelvedata' | 'synthetic';
+  symbol: string;
   chart: TracebarChart;
   series: MarketSeries;
   now: () => number;
   stop(): void;
-  kind: 'live' | 'demo';
   feed?: SimFeed;
   ctl?: FeedController;
+  onRelay?(m: RelayMessage): void;
+  onRelayState?(s: ConnState, reconnected: boolean): void;
+  market?: MarketStatus;
+  upstream?: string;
+  error?: string | null;
+  lastTickAt?: number;
 }
 
 let session: Session | null = null;
 let pins: Pin[] = [];
 let interval = 60;
+let symbol = 'BTC/USD';
 let speed = 10;
 let rough = true;
-let tickRate = { count: 0, last: performance.now(), perSec: 0 };
+let relay: RelayClient | null = null;
+const tickRate = { count: 0, last: performance.now(), perSec: 0 };
+// receive-to-draw latency samples (ms)
+const r2d: number[] = [];
+let pendingRecvAt = 0;
 
-// ---------------- sessions ----------------
+// ---------------- Markets (real data) ----------------
 
-function startLive(): void {
+function ensureRelay(): RelayClient {
+  if (!relay) {
+    relay = new RelayClient(
+      (m) => session?.onRelay?.(m),
+      (s, re) => {
+        session?.onRelayState?.(s, re);
+        renderStatus();
+      },
+    );
+  }
+  return relay;
+}
+
+function startMarket(sym: string): void {
+  teardown();
+  symbol = sym;
+  const series = new MarketSeries(sym, 20_000);
+  const now = () => Date.now() / 1000;
+  const chart = createChart($('chart'), { series, interval, clock: now, source: 'Twelve Data', priceDecimals: DECIMALS[sym] ?? 2 });
+  const abort = new AbortController();
+  let loaded = false;
+  let watermark = 0;
+  const buffer: { t: number; p: number; q: number }[] = [];
+  const r = ensureRelay();
+
+  const s: Session = {
+    kind: 'market',
+    source: 'twelvedata',
+    symbol: sym,
+    chart,
+    series,
+    now,
+    error: null,
+    stop() {
+      abort.abort();
+      r.unsubscribe(sym);
+      chart.destroy();
+    },
+    onRelay(m) {
+      if (m.type === 'tick' && m.s === sym) {
+        tickRate.count++;
+        s.lastTickAt = Date.now();
+        if (!loaded) {
+          if (buffer.length < 5000) buffer.push(m);
+          return;
+        }
+        if (!pendingRecvAt) pendingRecvAt = performance.now();
+        series.applyTick({ ts: m.t, price: m.p, seq: m.q });
+      } else if (m.type === 'bars' && m.s === sym) {
+        const n = series.applyBatch(m.bars.map(wire));
+        if (n) logEvent(`Provider confirmed ${n} minute${n > 1 ? 's' : ''}`, 'repaired');
+      } else if (m.type === 'status' && m.s === sym) {
+        s.market = m.market;
+        s.upstream = m.upstream;
+        s.error = m.error;
+        renderStatus();
+      }
+    },
+    onRelayState(state, reconnected) {
+      if (state === 'reconnecting') logEvent('Relay connection lost, reconnecting…', 'gap');
+      if (state === 'open' && reconnected) {
+        // Reconcile the overlap: everything since a little before our last bar.
+        const last = series.m1.last();
+        const since = last ? last.t - 15 * 60 : undefined;
+        logEvent('Reconnected; reconciling recent minutes', 'state');
+        void load(since);
+      }
+    },
+  };
+
+  async function load(since?: number): Promise<void> {
+    try {
+      const snap = await fetchSnapshot(sym, since, abort.signal);
+      apply(snap, since === undefined);
+    } catch (e) {
+      if (abort.signal.aborted) return;
+      s.error = e instanceof Error ? e.message : 'Failed to load history';
+      renderStatus();
+      if (!series.m1.size)
+        showBanner(
+          `<b>Market data unavailable.</b> ${escapeHtml(s.error)}. Tracebar keeps retrying.<div class="row"><button class="btn" id="retry">Retry now</button><button class="btn" id="toLab">Open Reliability Lab (simulated)</button></div>`,
+          () => {
+            $('retry').onclick = () => {
+              hideBanner();
+              void load();
+            };
+            $('toLab').onclick = () => setMode('lab');
+          },
+        );
+      setTimeout(() => {
+        if (!abort.signal.aborted && !series.m1.size) void load();
+      }, 15_000);
+    }
+  }
+
+  function apply(snap: Snapshot, first: boolean): void {
+    const before = series.revision;
+    const n = series.applyBatch(snap.bars.map(wire));
+    watermark = Math.max(watermark, snap.seq);
+    s.market = snap.market;
+    s.error = null;
+    if (!loaded) {
+      loaded = true;
+      for (const t of buffer) if (t.q > watermark) series.applyTick({ ts: t.t, price: t.p, seq: t.q });
+      buffer.length = 0;
+    }
+    if (first) {
+      chart.scrollToLatest();
+      logEvent(`Loaded ${snap.bars.length} 1m bars from Twelve Data`, 'state');
+    } else if (series.revision !== before) logEvent(`Reconciled ${n} bars after reconnect`, 'repaired');
+    hideBanner();
+    renderStatus();
+  }
+
+  session = s;
+  r.subscribe(sym);
+  wireChart(chart);
+  void load();
+  renderChrome();
+}
+
+function wire(b: [number, number, number, number, number, number, 'c' | 'p']) {
+  return { t: b[0], o: b[1], h: b[2], l: b[3], c: b[4], v: b[5], status: b[6] === 'c' ? ('confirmed' as const) : ('provisional' as const) };
+}
+
+// ---------------- Reliability Lab (simulated) ----------------
+
+function startLab(): void {
   teardown();
   const series = new MarketSeries('SIM:BTC/USD');
-  const realStart = Date.now() / 1000;
-  const simStart = Math.floor(realStart);
+  const simStart = Math.floor(Date.now() / 1000);
   let simNow = simStart;
   let lastReal = performance.now();
   const now = () => simNow;
   const minuteNow = Math.floor(simStart / 60) * 60;
-  const histMinutes = 1440;
-  const model = new MarketModel({ seed: SEED, startT: minuteNow - histMinutes * 60, startPrice: 42_000 });
-  // Simulated REST latency: fast first load, slower backfill so recovery is visible.
-  let loaded = false;
+  const model = new MarketModel({ seed: SEED, startT: minuteNow - 1440 * 60, startPrice: 42_000 });
+  let loadedOnce = false;
   const provider = {
     history: (from: number, to: number) =>
-      new Promise<ReturnType<MarketModel['history']>>((res) => setTimeout(() => res(model.history(from, to)), loaded ? 1500 : 150)),
+      new Promise<ReturnType<MarketModel['history']>>((res) => setTimeout(() => res(model.history(from, to)), loadedOnce ? 1500 : 120)),
   };
   const ctl = new FeedController(series, provider);
-  const chart = createChart($('chart'), { series, interval, clock: now });
+  const chart = createChart($('chart'), { series, interval, clock: now, source: 'Simulated', priceDecimals: 2 });
   let started = false;
-
   const feed = new SimFeed(
     model,
     minuteNow,
     {
       tick: (t) => {
         tickRate.count++;
+        if (!pendingRecvAt) pendingRecvAt = performance.now();
         ctl.tick(t);
       },
       confirm: (b) => ctl.confirm(b),
-      status: (s) => {
-        if (s === 'disconnected') ctl.disconnected(simNow);
+      status: (st) => {
+        if (st === 'disconnected') ctl.disconnected(simNow);
         else void ctl.reconnected(simNow);
       },
     },
     rough ? ROUGH : CLEAN,
   );
-
   const offEvents = ctl.onEvent(onFeedEvent);
-  setStatus('connecting');
   void ctl.loadHistory(model.startT, minuteNow - 60, simNow).then(() => {
     if (session?.feed !== feed) return;
     started = true;
-    loaded = true;
+    loadedOnce = true;
     chart.scrollToLatest();
     feed.advance(simNow);
   });
-
   const timer = window.setInterval(() => {
     const t = performance.now();
     simNow += ((t - lastReal) / 1000) * speed;
     lastReal = t;
     if (started) feed.advance(simNow);
-    refreshStatus();
   }, 100);
 
   session = {
+    kind: 'lab',
+    source: 'synthetic',
+    symbol: 'SIM:BTC/USD',
     chart,
     series,
     now,
     feed,
     ctl,
-    kind: 'live',
     stop() {
       clearInterval(timer);
       offEvents();
@@ -110,12 +251,14 @@ function startLive(): void {
     },
   };
   wireChart(chart);
-  $('demo').textContent = 'Recovery demo';
-  $('banner').hidden = true;
-  $('drop').removeAttribute('disabled');
+  renderChrome();
 }
 
 function startDemo(): void {
+  if (relay) {
+    relay.destroy();
+    relay = null;
+  }
   teardown();
   const series = new MarketSeries('SIM:BTC/USD');
   const sc = recoveryScenario(Math.floor(Date.now() / 1000) - 600, 7);
@@ -123,50 +266,45 @@ function startDemo(): void {
   const now = () => simNow;
   interval = 300;
   syncTf();
-  const chart = createChart($('chart'), { series, interval: 300, clock: now, rightOffsetBars: 8 });
+  const chart = createChart($('chart'), { series, interval: 300, clock: now, rightOffsetBars: 10, source: 'Simulated', priceDecimals: 2 });
   series.setHistory(sc.history);
-  // Replay the live feed for the 5m candle (provisional, minute 2's dip lost).
   for (const t of sc.liveTicks) series.applyTick(t);
   simNow = sc.closeTime;
-  chart.time.spacing = 18;
+  chart.time.spacing = 22;
   chart.scrollToLatest();
   chart.setSelection({ parentT: sc.bucketT, interval: 300, upper: sc.upper, lower: sc.lower });
-  pins = [];
   const pin = createPin(series, sc.bucketT, 300, sc.upper, sc.lower, simNow);
-  pins.push(pin);
+  pins = [pin];
 
-  session = {
-    chart,
-    series,
-    now,
-    kind: 'demo',
-    stop() {
-      chart.destroy();
-    },
-  };
+  session = { kind: 'demo', source: 'synthetic', symbol: 'SIM:BTC/USD', chart, series, now, stop: () => chart.destroy() };
   wireChart(chart);
-  setStatus('paused', 'replay · paused');
-  $('drop').setAttribute('disabled', '');
-  $('demo').textContent = 'Back to live';
+  renderChrome();
   showBanner(
-    `<b>Step 1 — live view.</b> This 5m candle was built from live ticks. During minute 2 the feed dropped the ticks of a sharp dip. ` +
-      `Tracebar says <b>${VERDICT_LABEL[pin.result.verdict]}</b> (${pin.result.basis}). The observation is pinned.` +
+    `<div class="step">Step 1 of 2 · <span class="simtag">SIMULATED</span></div>` +
+      `This 5m candle was built from <b>live ticks</b>, but the feed dropped the ticks of a sharp dip in minute 2.<br>` +
+      `Tracebar's answer: <b class="c-upper">${headline(pin.result)}</b>. It is pinned.` +
       `<div class="row"><button class="btn accent" id="reconcile">Reconcile with provider →</button></div>`,
+    () => {
+      $('reconcile').onclick = () => {
+        for (const b of sc.confirmed) series.applyConfirmed(b);
+        simNow += 20;
+        const cmp = comparePin(series, pin, simNow);
+        showBanner(
+          `<div class="step">Step 2 of 2 · <span class="simtag">SIMULATED</span></div>` +
+            `The provider's <b>confirmed</b> minute 2 contains the dip.<br>` +
+            `Then: <b class="c-upper">${headline(cmp.pin.result)}</b><br>Now: <b class="c-lower">${headline(cmp.now.result)}</b><br>` +
+            `The 5m candle's OHLC is <b>${cmp.parentOhlcChanged ? 'different' : 'identical'}</b>, so an ordinary chart would show no change at all.` +
+            `<div class="row"><button class="btn" id="closeBanner">Close</button><button class="btn" id="replay">Replay</button></div>`,
+          () => {
+            $('closeBanner').onclick = hideBanner;
+            $('replay').onclick = startDemo;
+          },
+        );
+        selectTab('pins');
+        renderPins();
+      };
+    },
   );
-  $('reconcile').onclick = () => {
-    for (const b of sc.confirmed) series.applyConfirmed(b);
-    simNow += 20;
-    const cmp = comparePin(series, pin, simNow);
-    showBanner(
-      `<b>Step 2 — after reconciliation.</b> The provider's confirmed minute 2 contains the dip. ` +
-        `The 5m candle's OHLC is <b>${cmp.parentOhlcChanged ? 'different' : 'identical'}</b>, but the conclusion changed: ` +
-        `<b>${VERDICT_LABEL[cmp.pin.result.verdict]} → ${VERDICT_LABEL[cmp.now.result.verdict]}</b>. See the Then / Now tab.` +
-        `<div class="row"><button class="btn" id="closeBanner">Close</button></div>`,
-    );
-    $('closeBanner').onclick = () => ($('banner').hidden = true);
-    selectTab('pins');
-    renderPins();
-  };
   selectTab('wcf');
   renderPins();
 }
@@ -175,8 +313,12 @@ function teardown(): void {
   session?.stop();
   session = null;
   pins = [];
+  hideBanner();
   renderPins();
   $('log').innerHTML = '';
+  $('shareOut').hidden = true;
+  r2d.length = 0;
+  pendingRecvAt = 0;
 }
 
 // ---------------- chart wiring ----------------
@@ -188,8 +330,17 @@ function wireChart(chart: TracebarChart): void {
   chart.on('analysis', (r) => renderAnalysis(r));
   chart.on('selection', () => renderAnalysis(chart.getAnalysis()));
   chart.on('viewport', (v) => ($('golive').hidden = v.following));
+  chart.on('interval', () => renderHint());
+  chart.on('render', () => {
+    if (pendingRecvAt) {
+      r2d.push(performance.now() - pendingRecvAt);
+      if (r2d.length > 500) r2d.shift();
+      pendingRecvAt = 0;
+    }
+  });
   chart.series.onChange(() => schedulePanels());
   renderAnalysis(chart.getAnalysis());
+  renderHint();
 }
 
 let panelRaf = 0;
@@ -201,27 +352,42 @@ function schedulePanels(): void {
   });
 }
 
+function renderHint(): void {
+  const s = session;
+  const hint = $('hint');
+  if (!s || s.chart.getSelection() || s.kind === 'demo') {
+    hint.hidden = true;
+    return;
+  }
+  hint.hidden = false;
+  hint.textContent = s.chart.interval === 300 ? 'Tap any 5m candle — which level was hit first?' : 'Switch to 5m and tap a candle to see which level was hit first';
+}
+
 // ---------------- Which first panel ----------------
 
 function renderAnalysis(r: FirstTouchResult | null): void {
   const s = session;
   const sel = s?.chart.getSelection();
-  $('wcfBody').hidden = !r || !sel;
-  $('wcfHint').hidden = !!r && !!sel;
+  const has = !!s && !!r && !!sel;
+  $('wcfBody').hidden = !has;
+  $('wcfIntro').hidden = has;
+  renderHint();
   if (!s || !r || !sel) return;
   const v = $('verdict');
-  v.textContent = VERDICT_LABEL[r.verdict];
-  v.className = 'verdict ' + r.verdict;
-  const basis = $('basis');
-  basis.textContent = r.basis === 'none' ? 'no data' : r.basis;
-  basis.className = 'tag ' + r.basis;
+  v.textContent = headline(r);
+  v.className = 'verdict ' + r.verdict + ' ' + r.certainty;
+  const c = $('certainty');
+  c.textContent = r.certainty === 'insufficient' ? 'insufficient evidence' : r.certainty;
+  c.className = 'tag ' + r.certainty;
   $('coverage').textContent = `${r.present}/${r.expected} minutes`;
   $('candleTime').textContent = fmtFullTime(sel.parentT);
   $('expl').textContent = r.explanation;
+  $('evid').textContent = r.evidence;
   const up = $<HTMLInputElement>('upper');
   const lo = $<HTMLInputElement>('lower');
   if (document.activeElement !== up) up.value = String(sel.upper);
   if (document.activeElement !== lo) lo.value = String(sel.lower);
+  $('shareBtn').hidden = s.kind !== 'market';
   const kids = s.series.children(sel.parentT, sel.interval);
   drawMini($<HTMLCanvasElement>('miniWcf'), kids as (MiniBar | undefined)[], { upper: sel.upper, lower: sel.lower, decisiveIndex: r.decisiveIndex });
 }
@@ -232,7 +398,46 @@ function onBoundInput(): void {
   if (!s || !sel) return;
   const u = parseFloat($<HTMLInputElement>('upper').value);
   const l = parseFloat($<HTMLInputElement>('lower').value);
-  if (Number.isFinite(u) && Number.isFinite(l)) s.chart.setSelection({ ...sel, upper: u, lower: l });
+  if (Number.isFinite(u) && Number.isFinite(l) && u > l) s.chart.setSelection({ ...sel, upper: u, lower: l });
+}
+
+function tryLatest(): void {
+  const s = session;
+  if (!s) return;
+  interval = 300;
+  syncTf();
+  s.chart.setInterval(300);
+  const bars = s.series.bars(300);
+  const now = s.now();
+  // Latest CLOSED 5m candle (a forming candle would just say "pending").
+  const closed = [...bars].reverse().find((b) => b.t + 300 <= now) ?? bars.at(-1);
+  if (closed) s.chart.selectCandle(closed.t, 300);
+  s.chart.scrollToLatest();
+}
+
+async function shareView(): Promise<void> {
+  const s = session;
+  const sel = s?.chart.getSelection();
+  const out = $('shareOut');
+  if (!s || !sel || s.kind !== 'market') return;
+  out.hidden = false;
+  out.textContent = 'Creating view…';
+  try {
+    const res = await fetch('/api/views', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ symbol: s.symbol, interval: 300, parentT: sel.parentT, upper: sel.upper, lower: sel.lower }) });
+    const j = (await res.json()) as { url?: string; error?: string; view?: { evidenceRevision?: string } };
+    if (!res.ok || !j.url) throw new Error(j.error ?? `HTTP ${res.status}`);
+    const local = s.chart.getAnalysis();
+    const agree = local?.evidence === j.view?.evidenceRevision;
+    const abs = new URL(j.url, location.href).toString();
+    out.innerHTML =
+      `<a href="${escapeHtml(abs)}" target="_blank" rel="noopener">${escapeHtml(abs)}</a><br>` +
+      (agree
+        ? `✓ Server agrees: same evidence revision <code>${escapeHtml(j.view?.evidenceRevision ?? '')}</code>.`
+        : `Server evidence <code>${escapeHtml(j.view?.evidenceRevision ?? '?')}</code> differs from this screen (new data arrived in between); each answer carries its own revision.`);
+    void navigator.clipboard?.writeText(abs).catch(() => undefined);
+  } catch (e) {
+    out.textContent = 'Could not create view: ' + (e instanceof Error ? e.message : 'error');
+  }
 }
 
 // ---------------- Then / Now panel ----------------
@@ -242,24 +447,23 @@ function renderPins(): void {
   const count = $('pinCount');
   count.hidden = pins.length === 0;
   count.textContent = String(pins.length);
-  $('pinsHint').hidden = pins.length > 0;
+  $('pinsIntro').hidden = pins.length > 0;
   const s = session;
   if (!s) {
     list.innerHTML = '';
     return;
   }
   s.chart.setMarkers(pins.map((p, i) => ({ t: p.parentT, label: `📌${i + 1}` })));
-  // Keep DOM stable: rebuild only when pin count changes.
   if (list.childElementCount !== pins.length) {
     list.innerHTML = '';
     pins.forEach((p, i) => {
       const el = document.createElement('div');
       el.className = 'pin';
       el.innerHTML = `
-        <div class="head"><b>📌${i + 1} · ${fmtFullTime(p.parentT)} · ${p.interval / 60}m</b><button class="x" title="Remove">✕</button></div>
+        <div class="head"><button class="link" title="Show on chart">📌${i + 1} · ${fmtFullTime(p.parentT)} · ${p.interval / 60}m</button><button class="x" title="Remove pin" aria-label="Remove pin">✕</button></div>
         <div class="alert" hidden></div>
         <div class="cols">
-          <div><h5>THEN · rev ${p.revision}</h5><canvas class="mini then"></canvas><div class="v then-v"></div><div class="ohlc then-o"></div></div>
+          <div><h5>THEN</h5><canvas class="mini then"></canvas><div class="v then-v"></div><div class="ohlc then-o"></div></div>
           <div><h5 class="now-h">NOW</h5><canvas class="mini now"></canvas><div class="v now-v"></div><div class="ohlc now-o"></div></div>
         </div>
         <p class="summary"></p>`;
@@ -267,20 +471,17 @@ function renderPins(): void {
         pins = pins.filter((x) => x !== p);
         renderPins();
       };
-      el.querySelector('.head b')?.addEventListener('click', () => {
-        s.chart.setInterval(p.interval);
+      (el.querySelector('.link') as HTMLButtonElement).onclick = () => {
         interval = p.interval;
         syncTf();
+        s.chart.setInterval(p.interval);
         s.chart.setSelection({ parentT: p.parentT, interval: p.interval, upper: p.upper, lower: p.lower });
-      });
+        selectTab('wcf');
+      };
       list.appendChild(el);
     });
   }
-  pins.forEach((p, i) => {
-    const el = list.children[i] as HTMLElement;
-    const cmp = comparePin(s.series, p, s.now());
-    fillPin(el, cmp);
-  });
+  pins.forEach((p, i) => fillPin(list.children[i] as HTMLElement, comparePin(s.series, p, s.now())));
 }
 
 function fillPin(el: HTMLElement, cmp: PinComparison): void {
@@ -291,43 +492,80 @@ function fillPin(el: HTMLElement, cmp: PinComparison): void {
   drawMini(el.querySelector('canvas.now') as HTMLCanvasElement, cmp.now.children, { upper: p.upper, lower: p.lower, decisiveIndex: cmp.now.result.decisiveIndex, changes: cmp.childChanges, range });
   const tv = el.querySelector('.then-v') as HTMLElement;
   const nv = el.querySelector('.now-v') as HTMLElement;
-  tv.textContent = `${VERDICT_LABEL[p.result.verdict]} · ${p.result.basis}`;
-  tv.className = 'v then-v verdict-' + p.result.verdict;
-  nv.textContent = `${VERDICT_LABEL[cmp.now.result.verdict]} · ${cmp.now.result.basis}`;
-  (el.querySelector('.now-h') as HTMLElement).textContent = `NOW · rev ${cmp.now.revision}`;
-  const o = (b: typeof p.parent) => (b ? `O ${fmtPrice(b.o, 2)} H ${fmtPrice(b.h, 2)}\nL ${fmtPrice(b.l, 2)} C ${fmtPrice(b.c, 2)}` : 'no candle');
+  tv.textContent = headline(p.result);
+  tv.className = 'v then-v ' + p.result.certainty;
+  nv.textContent = headline(cmp.now.result);
+  nv.className = 'v now-v ' + cmp.now.result.certainty;
+  const d = DECIMALS[session?.symbol ?? ''] ?? 2;
+  const o = (b: typeof p.parent) => (b ? `O ${fmtPrice(b.o, d)}  H ${fmtPrice(b.h, d)}\nL ${fmtPrice(b.l, d)}  C ${fmtPrice(b.c, d)}` : 'no candle');
   (el.querySelector('.then-o') as HTMLElement).innerText = o(p.parent);
   (el.querySelector('.now-o') as HTMLElement).innerText = o(cmp.now.parent);
   const alert = el.querySelector('.alert') as HTMLElement;
   alert.hidden = !cmp.verdictChanged;
-  alert.textContent = cmp.silentChange ? '⚠ Conclusion changed — candle OHLC is identical' : cmp.verdictChanged ? '⚠ Conclusion changed' : '';
+  alert.textContent = cmp.silentChange ? '⚠ Conclusion changed — the candle OHLC is identical' : cmp.verdictChanged ? '⚠ Conclusion changed' : '';
   el.classList.toggle('changed', cmp.verdictChanged);
   (el.querySelector('.summary') as HTMLElement).textContent = cmp.summary;
 }
 
-// ---------------- Feed panel ----------------
+// ---------------- status / data panel ----------------
 
 function onFeedEvent(e: FeedEvent): void {
+  logEvent(e.text, e.kind, e.at);
+}
+
+function logEvent(text: string, kind: string, at = Date.now() / 1000): void {
   const li = document.createElement('li');
-  li.className = e.kind;
-  li.textContent = `${fmtFullTime(e.at)}  ${e.text}`;
+  li.className = kind;
+  li.textContent = `${fmtFullTime(at)}  ${text}`;
   const log = $('log');
   log.prepend(li);
   while (log.childElementCount > 60) log.lastElementChild?.remove();
-  refreshStatus();
 }
 
-function refreshStatus(): void {
-  const s = session;
-  if (!s || s.kind !== 'live' || !s.ctl || !s.feed) return;
-  const st = s.feed.isConnected ? s.ctl.state : 'disconnected';
-  setStatus(st, st === 'live' ? `live · ${speed}×` : st);
-}
-
-function setStatus(cls: string, text = cls): void {
-  const el = $('status');
+function setPill(id: string, cls: string, text: string, title = ''): void {
+  const el = $(id);
   el.className = 'pill ' + cls;
   el.textContent = text;
+  el.title = title;
+  el.hidden = false;
+}
+
+function ago(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`;
+}
+
+function renderStatus(): void {
+  const s = session;
+  if (!s) return;
+  if (s.kind === 'market') {
+    const rs = relay?.state ?? 'connecting';
+    if (rs !== 'open') setPill('conn', rs === 'reconnecting' ? 'disconnected' : 'backfilling', rs === 'reconnecting' ? 'reconnecting…' : 'connecting…');
+    else if (s.error && !s.series.m1.size) setPill('conn', 'disconnected', 'provider unavailable', s.error);
+    else if (s.market?.state === 'closed') setPill('conn', 'idle', 'history only', 'Market closed: no live updates expected');
+    else if (s.upstream === 'open' && s.lastTickAt && Date.now() - s.lastTickAt < 90_000) setPill('conn', 'live', 'live', `Last tick ${ago(Date.now() - s.lastTickAt)}`);
+    else if (s.upstream === 'unavailable') setPill('conn', 'disconnected', 'live feed unavailable', 'Provider refused the live subscription for this symbol; history only');
+    else if (s.upstream === 'backoff' || s.upstream === 'connecting') setPill('conn', 'backfilling', 'provider reconnecting…');
+    else setPill('conn', 'backfilling', 'waiting for ticks…');
+    const m = s.market;
+    if (m) {
+      const last = m.lastDataT ? `last bar ${fmtFullTime(m.lastDataT)}` : '';
+      setPill('mkt', m.state === 'open' ? 'open' : m.state === 'closed' ? 'closed' : 'idle', m.state === 'open' ? 'market open' : m.state === 'closed' ? `market closed${last ? ' · ' + last : ''}` : 'market status unknown', m.reason);
+    }
+  } else if (s.kind === 'lab' && s.ctl && s.feed) {
+    const st = s.feed.isConnected ? s.ctl.state : 'disconnected';
+    setPill('conn', st, st === 'live' ? `simulated · ${speed}×` : st);
+    $('mkt').hidden = true;
+  } else {
+    setPill('conn', 'paused', 'replay · paused');
+    $('mkt').hidden = true;
+  }
+}
+
+function pct(a: number[], p: number): number {
+  if (!a.length) return 0;
+  const s = a.slice().sort((x, y) => x - y);
+  return s[Math.min(s.length - 1, Math.floor((s.length - 1) * p))] as number;
 }
 
 function renderFeedPanel(): void {
@@ -341,30 +579,47 @@ function renderFeedPanel(): void {
     tickRate.count = 0;
     tickRate.last = now;
   }
+  $('feedSource').innerHTML = s.source === 'twelvedata' ? `Source: <b>Twelve Data</b> via the Tracebar relay. The API key stays on the server.` : `Source: <b>simulated</b> deterministic market (seed ${SEED}). Not real prices.`;
   const cell = (k: string, v: string | number) => `<div><span>${k}</span><b>${v}</b></div>`;
   $('counters').innerHTML = [
     cell('Ticks received', c.ticks),
     cell('Duplicates ignored', c.duplicateTicks),
     cell('Out-of-order ticks', c.outOfOrderTicks),
     cell('Late ticks ignored', c.lateTicksIgnored),
-    cell('Bars confirmed', c.barsConfirmed),
-    cell('Provisional bars revised', c.barsRevised),
+    cell('Minutes confirmed', c.barsConfirmed),
+    cell('Live minutes revised', c.barsRevised),
     cell('Gaps detected', c.gapsDetected),
     cell('Gaps repaired', c.gapsRepaired),
-    cell('Reconnects', c.reconnects),
-    cell('Revision', s.series.revision),
+    cell('Reconnects', s.kind === 'market' ? (relay?.reconnects ?? 0) : c.reconnects),
+    cell('Data revision', s.series.revision),
   ].join('');
   $('perf').innerHTML = [
-    cell('Frame avg', m.avgMs.toFixed(2) + ' ms'),
-    cell('Frame p95', m.p95Ms.toFixed(2) + ' ms'),
-    cell('Bars drawn', m.barsDrawn),
-    cell('Frames', m.frames),
+    cell('Frame p50 / p95', `${m.p50Ms.toFixed(2)} / ${m.p95Ms.toFixed(2)} ms`),
+    cell('Receive→draw p50 / p95', r2d.length ? `${pct(r2d, 0.5).toFixed(1)} / ${pct(r2d, 0.95).toFixed(1)} ms` : '—'),
+    cell('Relay round trip', s.kind === 'market' && relay?.rttMs != null ? `${relay.rttMs.toFixed(0)} ms` : '—'),
     cell('Ticks / s', tickRate.perSec.toFixed(1)),
-    cell('1m bars stored', `${s.series.m1.size} / ${s.series.m1.capacity}`),
+    cell('Bars drawn', m.barsDrawn),
+    cell('1m bars held', `${s.series.m1.size} / ${s.series.m1.capacity}`),
   ].join('');
 }
 
-// ---------------- tabs, controls ----------------
+// ---------------- chrome, tabs, controls ----------------
+
+function renderChrome(): void {
+  const s = session;
+  const market = s?.kind === 'market';
+  document.querySelectorAll<HTMLButtonElement>('#mode button').forEach((b) => b.classList.toggle('on', (b.dataset.mode === 'market') === market));
+  $('syms').hidden = !market;
+  document.querySelectorAll<HTMLButtonElement>('#syms button').forEach((b) => b.classList.toggle('on', b.dataset.sym === symbol));
+  document.querySelectorAll<HTMLElement>('.labonly').forEach((e) => (e.hidden = s?.kind !== 'lab'));
+  $('simBadge').hidden = market;
+  $('drop').hidden = s?.kind === 'demo';
+  $('demo').textContent = s?.kind === 'demo' ? 'Exit demo' : 'Recovery demo';
+  $('foot').innerHTML = market
+    ? `Market data: <a href="https://twelvedata.com" target="_blank" rel="noopener">Data by Twelve Data</a> · solid candles = provider-confirmed · hollow dashed = live (provisional) · amber = missing minutes`
+    : `<b class="simtag">SIMULATED DATA</b> · deterministic seed ${SEED} · not real prices · solid = confirmed · hollow dashed = provisional · amber = missing`;
+  renderStatus();
+}
 
 function selectTab(name: string): void {
   document.querySelectorAll<HTMLButtonElement>('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === name));
@@ -377,14 +632,54 @@ function syncTf(): void {
   document.querySelectorAll<HTMLButtonElement>('#tf button').forEach((b) => b.classList.toggle('on', Number(b.dataset.iv) === interval));
 }
 
-function showBanner(html: string): void {
+function showBanner(html: string, bind?: () => void): void {
   const b = $('banner');
   b.innerHTML = html;
   b.hidden = false;
+  bind?.();
+}
+
+function hideBanner(): void {
+  $('banner').hidden = true;
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string);
+}
+
+function setMode(mode: 'market' | 'lab'): void {
+  if (mode === 'market') startMarket(symbol);
+  else {
+    relay?.destroy();
+    relay = null;
+    startLab();
+  }
+}
+
+function deepFreeze<T>(o: T): T {
+  if (o && typeof o === 'object') {
+    for (const v of Object.values(o)) deepFreeze(v);
+    Object.freeze(o);
+  }
+  return o;
+}
+
+function inspect(): (ChartSnapshot & { source: string; mode: string }) | null {
+  const s = session;
+  if (!s) return null;
+  return deepFreeze({ ...structuredClone(s.chart.inspect()), source: s.source === 'twelvedata' ? 'Twelve Data (via relay)' : 'simulated', mode: s.kind });
 }
 
 function init(): void {
-  $('seed').textContent = String(SEED);
+  const syms = $('syms');
+  for (const s of SYMBOLS) {
+    const b = document.createElement('button');
+    b.textContent = s;
+    b.dataset.sym = s;
+    b.onclick = () => startMarket(s);
+    syms.appendChild(b);
+  }
+  document.querySelectorAll<HTMLButtonElement>('#mode button').forEach((b) => (b.onclick = () => setMode(b.dataset.mode === 'lab' ? 'lab' : 'market')));
   document.querySelectorAll<HTMLButtonElement>('#tf button').forEach((b) =>
     b.addEventListener('click', () => {
       interval = Number(b.dataset.iv);
@@ -398,12 +693,18 @@ function init(): void {
     rough = (e.target as HTMLInputElement).checked;
     if (session?.feed) session.feed.damage = rough ? ROUGH : CLEAN;
   });
-  $('drop').addEventListener('click', () => session?.feed?.disconnect(150));
-  $('demo').addEventListener('click', () => (session?.kind === 'demo' ? startLive() : startDemo()));
+  $('drop').addEventListener('click', () => {
+    if (session?.kind === 'lab') session.feed?.disconnect(150);
+    else if (session?.kind === 'market') relay?.drop();
+  });
+  $('demo').addEventListener('click', () => (session?.kind === 'demo' ? setMode('market') : startDemo()));
+  $('tryDemo').addEventListener('click', startDemo);
+  $('tryWcf').addEventListener('click', tryLatest);
   $('golive').addEventListener('click', () => session?.chart.scrollToLatest());
   $('upper').addEventListener('input', onBoundInput);
   $('lower').addEventListener('input', onBoundInput);
   $('clearSel').addEventListener('click', () => session?.chart.setSelection(null));
+  $('shareBtn').addEventListener('click', () => void shareView());
   $('pinBtn').addEventListener('click', () => {
     const s = session;
     const sel = s?.chart.getSelection();
@@ -412,35 +713,38 @@ function init(): void {
     renderPins();
     selectTab('pins');
   });
-  $('copyJson').addEventListener('click', () => void navigator.clipboard?.writeText(JSON.stringify(session?.chart.inspect(), null, 2)));
+  $('copyJson').addEventListener('click', () => void navigator.clipboard?.writeText(JSON.stringify(inspect(), null, 2)));
 
   window.setInterval(() => {
     renderFeedPanel();
-    if ($('tab-inspect').classList.contains('on') && session) $('json').textContent = JSON.stringify(session.chart.inspect(), null, 2);
+    renderStatus();
+    if ($('tab-inspect').classList.contains('on') && session) $('json').textContent = JSON.stringify(inspect(), null, 2);
   }, 500);
 
-  // Minimal agent-facing API: view summaries and actions, never the raw series.
-  (window as unknown as { tracebar: object }).tracebar = {
-    inspect: () => session?.chart.inspect() ?? null,
-    analysis: () => session?.chart.getAnalysis() ?? null,
-    pins: () => (session ? pins.map((p) => comparePin(session!.series, p, session!.now())) : []),
-    setInterval: (iv: number) => {
-      interval = iv;
-      syncTf();
-      session?.chart.setInterval(iv);
+  // Read-only agent interface: frozen copies of view summaries only. No series,
+  // stores, chart instances or mutators are reachable from here.
+  const api = Object.freeze({
+    version: 1,
+    inspect: () => inspect(),
+    analysis: () => {
+      const r = session?.chart.getAnalysis();
+      return r
+        ? deepFreeze({ headline: headline(r), verdict: r.verdict, certainty: r.certainty, basis: r.basis, decisiveMinute: r.decisiveIndex >= 0 ? r.decisiveIndex + 1 : null, coverage: { present: r.present, expected: r.expected }, reason: r.explanation, evidenceRevision: r.evidence })
+        : null;
     },
-    select: (t: number, upper?: number, lower?: number) => {
-      const c = session?.chart;
-      if (!c) return null;
-      const sel = c.selectCandle(t, 300);
-      if (sel && upper !== undefined && lower !== undefined) c.setSelection({ ...sel, upper, lower });
-      return c.getAnalysis();
-    },
-    startDemo,
-    startLive,
-  };
+    pins: () =>
+      session
+        ? deepFreeze(
+            pins.map((p) => {
+              const c = comparePin(session!.series, p, session!.now());
+              return { parentT: p.parentT, upper: p.upper, lower: p.lower, then: headline(p.result), now: headline(c.now.result), conclusionChanged: c.verdictChanged, ohlcChanged: c.parentOhlcChanged, summary: c.summary };
+            }),
+          )
+        : [],
+  });
+  Object.defineProperty(window, 'tracebar', { value: api, writable: false, configurable: false });
 
-  startLive();
+  startMarket(symbol);
 }
 
 init();

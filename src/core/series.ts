@@ -85,11 +85,19 @@ export class MarketSeries {
       this.counters.lateTicksIgnored++;
       return 'late-ignored';
     }
-    if (tick.ts < this.lastTickTs) this.counters.outOfOrderTicks++;
-    else this.lastTickTs = tick.ts;
+    const hasSeq = tick.seq !== undefined && Number.isFinite(tick.seq);
+    // Ordering key: timestamp, then relay sequence for equal timestamps.
+    const key = hasSeq ? 'q' + tick.seq : tick.ts + ':' + tick.price;
+    const order = hasSeq ? (tick.seq as number) : tick.ts;
+    if (order < this.lastTickTs) this.counters.outOfOrderTicks++;
+    else this.lastTickTs = order;
 
     let m = this.open.get(t);
-    const key = tick.ts + ':' + tick.price;
+    if (!m && existing) {
+      // Continue a provisional bar received as a snapshot (e.g. from the relay).
+      m = { firstTs: t, lastTs: t, o: existing.o, h: existing.h, l: existing.l, c: existing.c, n: existing.v, seen: new Set() };
+      this.open.set(t, m);
+    }
     if (!m) {
       m = { firstTs: tick.ts, lastTs: tick.ts, o: tick.price, h: tick.price, l: tick.price, c: tick.price, n: 0, seen: new Set() };
       this.open.set(t, m);
@@ -111,10 +119,40 @@ export class MarketSeries {
       if (tick.price < m.l) m.l = tick.price;
     }
     m.seen.add(key);
+    if (m.seen.size > 5000) m.seen.clear();
     m.n++;
     this.writeM1({ t, o: m.o, h: m.h, l: m.l, c: m.c, v: m.n }, 'provisional');
     this.emit();
     return 'applied';
+  }
+
+  /** A provisional bar snapshot (e.g. relay state on connect). Never overrides confirmed. */
+  applyProvisional(b: BarInput): UpsertOutcome {
+    const out = this.writeM1(b, 'provisional');
+    if (out === 'inserted' || out === 'updated') {
+      this.open.delete(b.t);
+      this.emit();
+    }
+    return out;
+  }
+
+  /** Apply many bars with one change notification. */
+  applyBatch(bars: readonly (BarInput & { status: 'provisional' | 'confirmed' })[]): number {
+    let n = 0;
+    for (const b of bars) {
+      const before = this.m1.get(b.t);
+      const out = this.writeM1(b, b.status);
+      if (out === 'inserted' || out === 'updated') {
+        n++;
+        if (b.status === 'confirmed') {
+          this.counters.barsConfirmed++;
+          if (before && before.status === 'provisional' && (before.o !== b.o || before.h !== b.h || before.l !== b.l || before.c !== b.c)) this.counters.barsRevised++;
+        }
+        this.open.delete(b.t);
+      }
+    }
+    if (n) this.emit();
+    return n;
   }
 
   /** Keep the per-minute tick state bounded (only recent minutes stay open). */

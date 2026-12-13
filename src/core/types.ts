@@ -51,6 +51,12 @@ export interface Tick {
   /** UTC seconds, may be fractional. */
   ts: number;
   price: number;
+  /**
+   * Optional sequence number assigned by the relay (monotonic per symbol).
+   * When present it is the identity of the tick: exact replays are dropped
+   * and arrival order within the same timestamp is preserved.
+   */
+  seq?: number;
 }
 
 export type UpsertOutcome =

@@ -4,31 +4,37 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0d1117" />
+  <meta name="description" content="Tracebar: a from-scratch Canvas candlestick chart that tells you which price level was hit first inside a candle, and when late data changes the answer." />
   <title>Tracebar — evidence-aware candlestick charts</title>
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
   <header class="top">
-    <div class="brand"><span class="logo">▮▯</span> Tracebar</div>
-    <div class="sym" id="sym">SIM · BTC/USD</div>
+    <div class="brand"><span class="logo" aria-hidden="true">▮▯</span> Tracebar</div>
+    <div class="seg mode" id="mode" role="group" aria-label="Data mode">
+      <button data-mode="market" class="on">Markets</button>
+      <button data-mode="lab">Reliability Lab</button>
+    </div>
+    <div class="seg syms" id="syms" role="group" aria-label="Symbol"></div>
     <div class="seg" id="tf" role="group" aria-label="Timeframe">
       <button data-iv="60" class="on">1m</button>
       <button data-iv="300">5m</button>
     </div>
-    <span class="pill" id="status">connecting</span>
+    <span class="pill" id="conn" title="Connection">connecting</span>
+    <span class="pill" id="mkt" title="Market status" hidden></span>
+    <span class="pill sim" id="simBadge" hidden>SIMULATED</span>
     <div class="spacer"></div>
     <div class="ctrls">
-      <label class="ctl">Speed
-        <select id="speed">
+      <span class="labonly ctl" hidden>Speed
+        <select id="speed" aria-label="Simulation speed">
           <option value="1">1×</option>
           <option value="10" selected>10×</option>
           <option value="60">60×</option>
         </select>
-      </label>
-      <label class="ctl chk"><input type="checkbox" id="rough" checked /> Rough feed</label>
-      <button id="drop" class="btn">Drop connection</button>
+      </span>
+      <label class="labonly ctl chk" hidden><input type="checkbox" id="rough" checked /> Rough feed</label>
+      <button id="drop" class="btn" title="Drop the live connection and watch Tracebar detect and repair the gap">Simulate disconnect</button>
       <button id="demo" class="btn accent">Recovery demo</button>
-      <button id="golive" class="btn" hidden>Go live ⇥</button>
     </div>
   </header>
 
@@ -36,66 +42,81 @@
     <section class="chart-wrap">
       <div id="chart" class="chart"></div>
       <div id="banner" class="banner" hidden></div>
-      <div class="legend-help">Drag to pan · wheel / pinch to zoom · drag price axis to scale · double-click to reset · 5m: tap a candle to analyse</div>
+      <button id="golive" class="golive" hidden>Go to live ⇥</button>
+      <div id="hint" class="hint-chip" hidden></div>
     </section>
 
     <aside class="side">
       <nav class="tabs" role="tablist">
         <button class="on" data-tab="wcf">Which first?</button>
         <button data-tab="pins">Then / Now <span id="pinCount" class="count" hidden>0</span></button>
-        <button data-tab="feed">Feed</button>
-        <button data-tab="inspect">Inspect</button>
+        <button data-tab="feed">Data</button>
+        <button data-tab="inspect">API</button>
       </nav>
 
       <div class="tab on" id="tab-wcf">
-        <p class="hint" id="wcfHint">Switch to <b>5m</b> and tap a candle. Drag the ▲ / ▼ lines to set the two price boundaries. Tracebar reads the five underlying 1m candles to tell you which boundary was reached first.</p>
+        <div id="wcfIntro">
+          <h3>Which level was hit first?</h3>
+          <p class="hint">A 5m candle shows its high and low, but not which came first. Tracebar reads the five 1m candles inside it and tells you — or says plainly when the data cannot tell.</p>
+          <button class="btn accent wide" id="tryWcf">Analyse the latest 5m candle</button>
+          <p class="hint small">Or switch to <b>5m</b> and tap any candle. Drag the ▲ / ▼ lines to set your two levels.</p>
+        </div>
         <div id="wcfBody" hidden>
           <div class="verdict" id="verdict">—</div>
-          <div class="tags"><span class="tag" id="basis"></span><span class="tag" id="coverage"></span><span class="tag" id="candleTime"></span></div>
+          <div class="tags"><span class="tag" id="certainty"></span><span class="tag" id="coverage"></span><span class="tag" id="candleTime"></span></div>
           <p class="expl" id="expl"></p>
-          <canvas class="mini" id="miniWcf"></canvas>
+          <canvas class="mini" id="miniWcf" aria-label="The five 1m candles inside the selected 5m candle"></canvas>
           <div class="bounds">
-            <label>▲ Upper <input type="number" id="upper" step="0.01" /></label>
-            <label>▼ Lower <input type="number" id="lower" step="0.01" /></label>
+            <label>▲ Upper level <input type="number" id="upper" step="any" inputmode="decimal" /></label>
+            <label>▼ Lower level <input type="number" id="lower" step="any" inputmode="decimal" /></label>
           </div>
           <div class="row">
-            <button class="btn accent" id="pinBtn">📌 Pin this observation</button>
+            <button class="btn accent" id="pinBtn">📌 Pin (Then / Now)</button>
+            <button class="btn" id="shareBtn" title="Create a read-only API view of this analysis">API link</button>
             <button class="btn" id="clearSel">Clear</button>
           </div>
+          <p class="share" id="shareOut" hidden></p>
+          <p class="evidence">Evidence revision <code id="evid"></code></p>
           <details class="rules">
-            <summary>How the verdict is decided</summary>
+            <summary>How the answer is decided</summary>
             <ul>
-              <li>Minutes are read in order. High ≥ upper reaches upper; low ≤ lower reaches lower.</li>
-              <li><b>Ambiguous</b>: both reached inside the same minute. A 1m candle does not record intrabar order, so Tracebar will not guess.</li>
-              <li><b>Unknown</b>: a minute is missing before any boundary was reached. The first touch may be hidden in it.</li>
-              <li><b>Provisional</b>: at least one minute used is still built from live ticks and has not been confirmed by the provider.</li>
-              <li>This describes candle data, not exchange fills.</li>
+              <li>Minutes are read in order. High ≥ upper reaches upper. Low ≤ lower reaches lower.</li>
+              <li><b>Confirmed</b>: decided only from provider-confirmed minutes.</li>
+              <li><b>Observed first — provisional</b>: rests on live minutes built from ticks. It can still change.</li>
+              <li><b>Ambiguous ordering</b>: both levels inside one minute. A 1m candle does not record which came first, so Tracebar does not guess.</li>
+              <li><b>Insufficient evidence</b>: a minute is missing before any level was reached.</li>
+              <li>This is about candle data, not exchange fills.</li>
             </ul>
           </details>
         </div>
       </div>
 
       <div class="tab" id="tab-pins">
-        <p class="hint" id="pinsHint">Pin an analysis in <b>Which first?</b>. When late or corrected minutes arrive, the pin shows Then vs Now — including when the conclusion changes but the 5m candle looks exactly the same. Try <b>Recovery demo</b>.</p>
+        <div id="pinsIntro">
+          <h3>Then / Now</h3>
+          <p class="hint">Pin an answer. When late or corrected minutes arrive, the pin shows what you saw then next to what the data says now. It flags a changed conclusion, even when the 5m candle looks identical.</p>
+          <button class="btn accent wide" id="tryDemo">Run the recovery demo (simulated)</button>
+        </div>
         <div id="pinList"></div>
       </div>
 
       <div class="tab" id="tab-feed">
+        <p class="hint small" id="feedSource"></p>
         <div class="grid" id="counters"></div>
-        <h4>Performance</h4>
+        <h4>Performance (this browser)</h4>
         <div class="grid" id="perf"></div>
         <h4>Events</h4>
         <ol class="log" id="log"></ol>
       </div>
 
       <div class="tab" id="tab-inspect">
-        <p class="hint">Structured snapshot of what the chart shows, for tests and AI agents. Also available as <code>window.tracebar.inspect()</code>.</p>
+        <p class="hint">A read-only, structured summary of what the chart shows, for test harnesses and AI agents. In the browser: <code>tracebar.inspect()</code>. Over HTTP: <code>POST /api/views</code> then <code>GET /api/views/:id</code>.</p>
         <div class="row"><button class="btn" id="copyJson">Copy JSON</button></div>
         <pre id="json"></pre>
       </div>
     </aside>
   </main>
-  <footer class="foot">Synthetic deterministic market (seed <span id="seed"></span>) · hollow dashed candles = provisional (live, unconfirmed) · solid = provider-confirmed · amber band = missing data · amber dot = incomplete 5m candle</footer>
+  <footer class="foot" id="foot"></footer>
   <script type="module" src="./app.js"></script>
 </body>
 </html>

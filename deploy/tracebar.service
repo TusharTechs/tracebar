@@ -1,0 +1,30 @@
+[Unit]
+Description=Tracebar chart server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tracebar
+Group=tracebar
+WorkingDirectory=/opt/tracebar
+Environment=NODE_ENV=production
+Environment=PORT=8080
+Environment=STATIC_DIR=/opt/tracebar/dist
+EnvironmentFile=-/etc/tracebar.env
+ExecStart=/usr/bin/node /opt/tracebar/dist/server.cjs
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+MemoryMax=400M
+LimitNOFILE=8192
+
+[Install]
+WantedBy=multi-user.target

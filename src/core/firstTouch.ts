@@ -47,7 +47,21 @@ export interface FirstTouchResult {
   lower: number;
   trace: ChildTrace[];
   explanation: string;
+  /** Hash of the exact child evidence used (times, OHLC, status). Equal hash => equal inputs. */
+  evidence: string;
+  /** Plain-language certainty class shown to users and agents. */
+  certainty: Certainty;
 }
+
+/**
+ * confirmed      : decided from provider-confirmed minutes only.
+ * provisional    : an answer exists but rests on live, unconfirmed minutes ("first observed").
+ * ambiguous      : both boundaries in one minute; order not recorded.
+ * insufficient   : a missing minute could hide the first touch.
+ * pending        : candle still forming, nothing reached yet.
+ * invalid        : bad boundaries.
+ */
+export type Certainty = 'confirmed' | 'provisional' | 'ambiguous' | 'insufficient' | 'pending' | 'invalid';
 
 export interface FirstTouchInput {
   parentT: number;
@@ -61,6 +75,53 @@ export interface FirstTouchInput {
 }
 
 export function whichCameFirst(input: FirstTouchInput): FirstTouchResult {
+  const r = decide(input);
+  const certainty: Certainty =
+    r.verdict === 'invalid' ? 'invalid'
+    : r.verdict === 'ambiguous' ? 'ambiguous'
+    : r.verdict === 'unknown' ? 'insufficient'
+    : r.verdict === 'pending' ? 'pending'
+    : r.basis === 'confirmed' ? 'confirmed'
+    : 'provisional';
+  return { ...r, certainty, evidence: evidenceHash(input.children, input.upper, input.lower) };
+}
+
+/** FNV-1a over the evidence; stable across platforms (portable integer math). */
+export function evidenceHash(children: readonly (Bar | undefined)[], upper: number, lower: number): string {
+  let h = 0x811c9dc5;
+  const feed = (s: string) => {
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+  };
+  feed(`${upper}|${lower}`);
+  for (const b of children) feed(b ? `|${b.t},${b.o},${b.h},${b.l},${b.c},${b.status === 'confirmed' ? 'c' : 'p'}` : '|-');
+  return h.toString(16).padStart(8, '0');
+}
+
+/** Headline that never presents provisional evidence as definitive. */
+export function headline(r: Pick<FirstTouchResult, 'verdict' | 'certainty'>): string {
+  const side = r.verdict === 'upper_first' ? 'Upper' : r.verdict === 'lower_first' ? 'Lower' : '';
+  switch (r.certainty) {
+    case 'confirmed':
+      return r.verdict === 'neither' ? 'Neither reached (confirmed)' : `${side} reached first — confirmed`;
+    case 'provisional':
+      return r.verdict === 'neither' ? 'Neither reached so far (provisional)' : `${side} observed first — provisional`;
+    case 'ambiguous':
+      return 'Ambiguous ordering';
+    case 'insufficient':
+      return 'Insufficient evidence';
+    case 'pending':
+      return 'Pending — candle still forming';
+    default:
+      return 'Invalid boundaries';
+  }
+}
+
+type Decision = Omit<FirstTouchResult, 'evidence' | 'certainty'>;
+
+function decide(input: FirstTouchInput): Decision {
   const { parentT, childInterval, children, upper, lower, closed } = input;
   const expected = children.length;
   const trace: ChildTrace[] = children.map((b, i) => ({
