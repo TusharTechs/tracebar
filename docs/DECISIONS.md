@@ -89,6 +89,12 @@ Each entry lists the choice, the reason for it, the alternatives I rejected, and
   - `GET /api/views/:id` recomputes on server data with the same core code.
   - Both sides publish the `evidenceRevision` hash, so "the API and the screen agree" can be checked.
 
+**16. Only data can change a conclusion.**
+- *Why:* An early version raised "conclusion changed" when a pinned *pending* candle simply closed, which is a false alarm on the headline feature. `comparePin` now needs at least one changed minute for `verdictChanged` and `silentChange`. A clock-only change is reported as `resolved`.
+
+**17. Trust only the last X-Forwarded-For entry.**
+- *Why:* CloudFront appends the viewer address to whatever header the client sent. The origin accepts only CloudFront's prefix list, so the last entry is the only trustworthy one. The first entry, which the earlier code used, let a client bypass the per-IP limits.
+
 ## Things that did not work, or were cut
 
 - **Showing the outage while the connection is down.** I tried drawing the gap as it formed. It was confusing because the gap usually becomes a confirmed minute within seconds. The chart now shades only gaps that persist after repair.

@@ -18,7 +18,7 @@ Tracebar is a small candlestick charting library written from scratch in strict 
 
 ```bash
 npm install
-npm test                 # 28 correctness tests (node:test, no DOM)
+npm test                 # 31 correctness tests (node:test, no DOM)
 npm run typecheck        # strict TS + a core-only pass with no DOM/Node types
 echo "TWELVEDATA_API_KEY=..." > .env
 npm run dev              # build + relay on http://localhost:5173

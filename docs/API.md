@@ -55,6 +55,9 @@ s.applyTick(t); s.applyConfirmed(b); s.bars(300); s.children(parentT, 300); s.co
 whichCameFirst({ parentT, childInterval: 60, children, upper, lower, closed }) -> FirstTouchResult
 headline(result)                            // user-facing wording that never overstates certainty
 createPin(series, parentT, 300, upper, lower, nowSec) / comparePin(series, pin, nowSec)
+// comparePin -> { verdictChanged, silentChange, resolved, childChanges, ... }
+// verdictChanged/silentChange need a changed minute; a pending candle that simply
+// closed is `resolved`. Throws if the pin belongs to another symbol.
 new FeedController(series, { history(from, to) }) // reconnect -> gap detection -> backfill
 new MarketModel({ seed, startT }), new SimFeed(model, fromT, handlers, ROUGH)  // deterministic simulator
 ```
