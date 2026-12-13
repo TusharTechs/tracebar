@@ -48,7 +48,9 @@ button, select, input { font: inherit; color: inherit; }
 .chart-wrap { flex: 1; position: relative; min-width: 0; display: flex; flex-direction: column; }
 .chart { flex: 1; min-height: 320px; }
 .legend-help { color: var(--muted); font-size: 11px; padding: 4px 12px; border-top: 1px solid var(--line); }
-.banner { position: absolute; left: 12px; right: 84px; top: 30px; background: rgba(22,27,34,.95); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px; padding: 10px 12px; z-index: 2; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
+.banner { position: relative; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--line); border-left: 3px solid var(--accent); padding: 7px 12px; z-index: 2; }
+.banner .cap { flex: 1 1 320px; min-width: 0; line-height: 1.4; }
+.banner .acts { display: flex; gap: 6px; flex-wrap: wrap; }
 .banner b { color: var(--accent); }
 .banner .row { margin-top: 8px; }
 
@@ -126,7 +128,7 @@ pre { font-family: var(--mono); font-size: 11px; background: var(--bg); border: 
 .chart-wrap { position: relative; }
 .golive { position: absolute; right: 100px; bottom: 36px; z-index: 2; background: #1f6feb; color: #fff; border: 0; border-radius: 999px; padding: 6px 12px; cursor: pointer; font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.4); }
 .hint-chip { position: absolute; left: 50%; transform: translateX(-50%); bottom: 44px; z-index: 2; background: rgba(22,27,34,.92); border: 1px solid var(--line); color: var(--text); padding: 6px 12px; border-radius: 999px; font-size: 12px; pointer-events: none; white-space: nowrap; }
-.banner .step { font-size: 11px; color: var(--muted); margin-bottom: 4px; text-transform: uppercase; letter-spacing: .4px; }
+.banner .step { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; font-weight: 600; }
 .c-upper { color: var(--upper) !important; }
 .c-lower { color: var(--lower) !important; }
 .tab h3 { margin: 2px 0 6px; font-size: 15px; }
@@ -164,3 +166,32 @@ code { font-family: var(--mono); font-size: 11px; color: var(--text); }
   .seg button, .btn { min-height: 36px; }
 }
 .pin .alert.ok { background: rgba(38,166,154,.12); color: var(--up); }
+
+/* ---- Then / Now: one expanded comparison, older pins as rows ---- */
+.pin.row { display: flex; align-items: center; gap: 6px; padding: 6px 8px; }
+.pin .rowbtn { flex: 1; min-width: 0; display: flex; gap: 6px; align-items: center; background: none; border: 0; color: var(--text); cursor: pointer; text-align: left; padding: 2px 0; font: inherit; }
+.pin .rowbtn .rowv { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.pin .rowbtn .chev { color: var(--muted); }
+.pin .lv { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.pin .lvwarn { font-size: 12px; background: rgba(88,166,255,.1); border: 1px solid rgba(88,166,255,.35); border-radius: 4px; padding: 5px 8px; margin: 4px 0; }
+.pin .ptitle { font-weight: 700; font-size: 14px; margin: 6px 0 4px; }
+.pin.changed .ptitle { color: var(--warn); }
+.pin .ohlcrow { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-bottom: 6px; }
+.pin .ohlcrow b { font-family: inherit; color: var(--text); font-weight: 600; margin-right: 4px; }
+.pin .dec { font-size: 11px; color: var(--muted); }
+.pin .evline { margin: 8px 0 4px; font-weight: 600; }
+.pin .deltas { margin: 0 0 4px; padding-left: 16px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.pin .minute-detail { font-family: var(--mono); font-size: 11px; background: rgba(88,166,255,.08); border-radius: 4px; padding: 4px 6px; margin: 4px 0; }
+.pin canvas.mini:focus-visible, .btn:focus-visible, .seg button:focus-visible, .tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.btn.small { padding: 2px 8px; font-size: 12px; min-height: 0; }
+.hint-chip { display: none !important; }
+@media (max-width: 900px) {
+  .chart, .chart-wrap { height: auto; }
+  .chart { height: 46vh; min-height: 260px; flex: none; }
+  .banner { padding: 6px 10px; font-size: 12px; }
+  .banner .btn { min-height: 32px; }
+  .foot { font-size: 10.5px; padding: 4px 10px; }
+}
+@media (max-width: 900px) {
+  .banner { position: sticky; top: 0; z-index: 5; }
+}

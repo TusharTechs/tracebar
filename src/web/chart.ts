@@ -263,6 +263,40 @@ export class TracebarChart {
     this.emitViewport();
   }
 
+  /**
+   * Frame a candle for reading: a width-aware bar spacing and the candle at
+   * `frac` of the plot width (default ~2/3), so neighbours and room for labels
+   * are both visible. Stops following the live edge.
+   */
+  frameCandle(t: number, frac = 0.66): void {
+    const pw = this.time.width;
+    if (!pw) return;
+    const iv = this.time.interval;
+    const k = Math.floor(t / iv) * iv;
+    this.time.spacing = clamp(pw / 24, 10, 30);
+    this.time.rightT = this.time.virt(k) + ((pw * (1 - frac) - this.time.spacing / 2) / this.time.spacing) * iv;
+    this.following = false;
+    this.invalidate();
+    this.emitViewport();
+  }
+
+  /** Viewport state, for saving and restoring a view. */
+  getViewport(): { rightT: number; spacing: number; following: boolean } {
+    return { rightT: this.time.real(this.time.rightT), spacing: this.time.spacing, following: this.following };
+  }
+
+  setViewport(v: { rightT: number; spacing: number; following: boolean }): void {
+    this.time.spacing = clamp(v.spacing, this.time.minSpacing, this.time.maxSpacing);
+    if (v.following) {
+      this.scrollToLatest();
+      return;
+    }
+    this.time.rightT = this.time.virt(v.rightT);
+    this.following = false;
+    this.invalidate();
+    this.emitViewport();
+  }
+
   fitAll(): void {
     const bars = this.series.bars(this.time.interval);
     const first = bars[0];
@@ -323,8 +357,9 @@ export class TracebarChart {
       if (b.status === 'provisional') provisional++;
     }
     const ch = this.crosshairInfo();
+    const holes = this.visibleHoles();
     return {
-      version: 1,
+      version: 2,
       source: this.source,
       symbol: this.series.symbol,
       interval: iv,
@@ -339,7 +374,13 @@ export class TracebarChart {
         low: Number.isFinite(lo) ? lo : null,
         firstT: vis[0]?.t ?? null,
         lastT: vis.at(-1)?.t ?? null,
-        gaps: this.visibleGaps().map((g) => ({ from: g.from, to: g.to, minutes: (g.to - g.from) / 60 + 1 })),
+        // from/to are the OPEN times of the first and last absent minute (inclusive):
+        // {from: T, to: T, minutes: 1} is one missing minute starting at T.
+        missingMinutes: holes.missing.map((g) => ({ from: g.from, to: g.to, minutes: (g.to - g.from) / 60 + 1 })),
+        // Closed < 90 s ago and not yet received: provider delay, not (yet) missing.
+        pendingMinutes: holes.pending.map((g) => ({ from: g.from, to: g.to, minutes: (g.to - g.from) / 60 + 1 })),
+        formingMinute: Math.floor(this.clock() / 60) * 60,
+        sessionBreaks: this.time.getBreaks().filter((b) => b.to >= from && b.from <= to).map((b) => ({ from: b.from, to: b.to })),
       },
       lastBar: last ? barJson(last) : null,
       crosshair: ch ? { t: ch.t, price: round(ch.price, this.decimals), bar: ch.bar ? barJson(ch.bar) : null } : null,
@@ -347,6 +388,8 @@ export class TracebarChart {
       analysis: this.result
         ? { verdict: this.result.verdict, certainty: this.result.certainty, basis: this.result.basis, decisiveMinute: this.result.decisiveIndex >= 0 ? this.result.decisiveIndex + 1 : null, present: this.result.present, expected: this.result.expected, reason: this.result.explanation, evidenceRevision: this.result.evidence }
         : null,
+      // Lifetime counters for this chart's series (not the visible window).
+      // gapsDetected/gapsRepaired count reconnect incidents found by a feed controller.
       counters: { ...this.series.counters },
       render: this.metrics(),
     };
@@ -453,21 +496,27 @@ export class TracebarChart {
     return all.slice(agg.lowerBound(from), agg.lowerBound(to + 1));
   }
 
-  private visibleGaps(): { from: number; to: number }[] {
+  /** Missing 1m runs in view, minus closed sessions; split into missing vs pending (provider grace). */
+  private visibleHoles(): { missing: { from: number; to: number }[]; pending: { from: number; to: number }[] } {
     const m1 = this.series.m1;
     const first = m1.first();
     const last = m1.last();
-    if (!first || !last) return [];
+    if (!first || !last) return { missing: [], pending: [] };
     const { from, to } = this.time.visibleRange();
     const a = Math.max(first.t, Math.floor(from / 60) * 60);
     const b = Math.min(last.t, Math.floor(to / 60) * 60);
-    if (b <= a) return [];
+    if (b <= a) return { missing: [], pending: [] };
+    let gaps = m1.gaps({ from: a, to: b });
+    // Collapsed breaks (closed sessions) are not missing data.
+    if (this.collapseOver) gaps = gaps.filter((g) => g.to - g.from + 60 < this.collapseOver);
     // Grace period at the live edge: a minute that closed less than 90 s ago may
     // simply not have arrived yet (provider delay). It is pending, not missing.
     const graceT = this.clock() - 90;
-    const gaps = m1.gaps({ from: a, to: b }).filter((g) => g.to + 60 <= graceT);
-    // Collapsed breaks (closed sessions) are not missing data.
-    return (this.collapseOver ? gaps.filter((g) => g.to - g.from + 60 < this.collapseOver) : gaps).slice(0, 200);
+    return { missing: gaps.filter((g) => g.to + 60 <= graceT).slice(0, 200), pending: gaps.filter((g) => g.to + 60 > graceT) };
+  }
+
+  private visibleGaps(): { from: number; to: number }[] {
+    return this.visibleHoles().missing;
   }
 
   private crosshairInfo(): CrosshairInfo | null {
@@ -507,6 +556,15 @@ export class TracebarChart {
       if (last) {
         hi = last.h;
         lo = last.l;
+      }
+    }
+    // Keep both selected levels on screen while their candle is in view.
+    const sel = this.selection;
+    if (sel && Number.isFinite(hi)) {
+      const x = this.time.barX(Math.floor(sel.parentT / this.time.interval) * this.time.interval);
+      if (x >= 0 && x <= this.time.width) {
+        hi = Math.max(hi, sel.upper);
+        lo = Math.min(lo, sel.lower);
       }
     }
     this.price.fit(lo, hi);
@@ -587,6 +645,25 @@ export class TracebarChart {
       }
       ctx.stroke();
       ctx.setLineDash([]);
+      // Label the skipped time so a closure is never read as a data gap.
+      ctx.font = th.font;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      let lastLx = -Infinity;
+      for (const b of this.time.getBreaks()) {
+        if (b.to < from || b.from > to) continue;
+        const x = this.time.timeToX(b.to);
+        if (x - lastLx < 70 || x < 24 || x > pw - 24) continue;
+        lastLx = x;
+        const hrs = (b.to - b.from) / 3600;
+        const label = `closed ${hrs >= 36 ? Math.round(hrs / 24) + 'd' : Math.round(hrs) + 'h'}`;
+        const w = ctx.measureText(label).width + 8;
+        ctx.fillStyle = th.bg;
+        ctx.fillRect(x - w / 2, ph - 34, w, 14);
+        ctx.fillStyle = th.axisText;
+        ctx.fillText(label, x, ph - 27);
+      }
+      ctx.textBaseline = 'alphabetic';
     }
 
     // selection band
@@ -647,9 +724,20 @@ export class TracebarChart {
     ctx.fillStyle = th.axisText;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
+    // Price-axis badges (last price, selected levels) are laid out together so
+    // they never overlap: stacked with a leader line to their true price.
+    const badges: { y: number; text: string; bg: string; fg: string }[] = [];
+    if (lastBar) badges.push({ y: this.price.priceToY(lastBar.c), text: fmtPrice(lastBar.c, this.decimals), bg: lastBar.c >= lastBar.o ? th.up : th.down, fg: '#fff' });
+    const selB = this.selection;
+    if (selB) {
+      badges.push({ y: this.price.priceToY(selB.upper), text: '▲ ' + fmtPrice(selB.upper, this.decimals), bg: th.upper, fg: '#0d1117' });
+      badges.push({ y: this.price.priceToY(selB.lower), text: '▼ ' + fmtPrice(selB.lower, this.decimals), bg: th.lower, fg: '#0d1117' });
+    }
+    const placed = layoutBadges(badges.filter((b) => b.y >= -9 && b.y <= ph + 9), 18, 9, ph - 9);
     for (const p of pt.ticks) {
       const y = this.price.priceToY(p);
       if (y < 6 || y > ph - 6) continue;
+      if (placed.some((b) => Math.abs(b.at - y) < 14)) continue; // a badge owns this spot
       ctx.fillText(fmtPrice(p, this.decimals), pw + 8, y);
     }
     ctx.textAlign = 'center';
@@ -658,10 +746,21 @@ export class TracebarChart {
       if (x < 20 || x > pw - 20) continue;
       ctx.fillText(fmtTimeTick(t, tt.step), x, ph + AXIS_H / 2);
     }
-    if (lastBar) {
-      const y = this.price.priceToY(lastBar.c);
-      if (y >= 0 && y <= ph) this.axisLabel(ctx, fmtPrice(lastBar.c, this.decimals), y, lastBar.c >= lastBar.o ? th.up : th.down, '#fff');
+    for (const b of placed) {
+      if (Math.abs(b.at - b.y) > 1.5) {
+        ctx.strokeStyle = b.bg;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(pw - 6, crisp(b.y));
+        ctx.lineTo(pw + 1, crisp(b.at));
+        ctx.stroke();
+      }
+      this.axisLabel(ctx, b.text, b.at, b.bg, b.fg);
     }
+    // Time zone of the axis labels.
+    ctx.fillStyle = th.axisText;
+    ctx.textAlign = 'center';
+    ctx.fillText(tzLabel(), pw + AXIS_W / 2, ph + AXIS_H / 2);
     ctx.textBaseline = 'alphabetic';
   }
 
@@ -779,8 +878,6 @@ export class TracebarChart {
         const x = sel.interval === this.time.interval ? this.time.barX(sel.parentT) : pw - 40;
         ctx.fillStyle = col;
         ctx.fillRect(clamp(x, 8, pw - 8) - 7, y - 4, 14, 8);
-        ctx.textBaseline = 'middle';
-        this.axisLabel(ctx, (which === 'upper' ? '▲ ' : '▼ ') + fmtPrice(p, this.decimals), y, col, '#0d1117');
       }
       // per-child trace under the selected candle
       const r = this.result;
@@ -1084,7 +1181,7 @@ function d0Safe(d: number): number {
 }
 
 export interface ChartSnapshot {
-  version: 1;
+  version: 2;
   source: string;
   symbol: string;
   interval: number;
@@ -1092,7 +1189,18 @@ export interface ChartSnapshot {
   now: number;
   following: boolean;
   viewport: { from: number; to: number; barSpacingPx: number; priceMin: number; priceMax: number; widthPx: number; heightPx: number };
-  visible: { bars: number; provisionalBars: number; high: number | null; low: number | null; firstT: number | null; lastT: number | null; gaps: { from: number; to: number; minutes: number }[] };
+  visible: {
+    bars: number;
+    provisionalBars: number;
+    high: number | null;
+    low: number | null;
+    firstT: number | null;
+    lastT: number | null;
+    missingMinutes: { from: number; to: number; minutes: number }[];
+    pendingMinutes: { from: number; to: number; minutes: number }[];
+    formingMinute: number;
+    sessionBreaks: { from: number; to: number }[];
+  };
   lastBar: ReturnType<typeof barJson> | null;
   crosshair: { t: number; price: number; bar: ReturnType<typeof barJson> | null } | null;
   selection: Selection | null;
@@ -1103,7 +1211,48 @@ export interface ChartSnapshot {
 
 function barJson(b: Bar) {
   const a = b as Partial<AggBar>;
-  return { t: b.t, iso: new Date(b.t * 1000).toISOString(), o: b.o, h: b.h, l: b.l, c: b.c, v: b.v, status: b.status, ...(a.expected ? { present: a.present, expected: a.expected } : {}) };
+  // A provisional bar's v is the number of live price observations we built it
+  // from, not exchange volume; only provider bars carry the provider's volume.
+  return {
+    t: b.t,
+    iso: new Date(b.t * 1000).toISOString(),
+    o: b.o,
+    h: b.h,
+    l: b.l,
+    c: b.c,
+    status: b.status,
+    ...(b.status === 'provisional' ? { observations: b.v } : { providerVolume: b.v }),
+    ...(a.expected ? { present: a.present, expected: a.expected } : {}),
+  };
+}
+
+/** Stack labels (sorted by y) at least `h` apart within [min, max]. */
+export function layoutBadges<T extends { y: number }>(items: T[], h: number, min: number, max: number): (T & { at: number })[] {
+  const out = items.map((b) => ({ ...b, at: clamp(b.y, min, max) })).sort((a, b) => a.at - b.at);
+  for (let i = 1; i < out.length; i++) {
+    const prev = out[i - 1] as { at: number };
+    const cur = out[i] as { at: number };
+    if (cur.at < prev.at + h) cur.at = prev.at + h;
+  }
+  // Push back up if the stack ran off the bottom.
+  for (let i = out.length - 1; i >= 0; i--) {
+    const cur = out[i] as { at: number };
+    const limit = i === out.length - 1 ? max : (out[i + 1] as { at: number }).at - h;
+    if (cur.at > limit) cur.at = limit;
+  }
+  return out;
+}
+
+let tzCache = '';
+/** Short name of the viewer's time zone, e.g. "GMT+5:30" or "UTC". */
+export function tzLabel(): string {
+  if (tzCache) return tzCache;
+  try {
+    tzCache = new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' }).formatToParts(new Date()).find((p) => p.type === 'timeZoneName')?.value ?? 'local';
+  } catch {
+    tzCache = 'local';
+  }
+  return tzCache;
 }
 
 function crisp(v: number): number {

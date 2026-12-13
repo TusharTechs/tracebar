@@ -41,8 +41,8 @@
 
   <main class="layout">
     <section class="chart-wrap">
-      <div id="chart" class="chart"></div>
-      <div id="banner" class="banner" hidden></div>
+      <div id="banner" class="banner" role="status" hidden></div>
+      <div id="chart" class="chart" role="img" aria-label="Candlestick chart"></div>
       <button id="golive" class="golive" hidden>Go to live ⇥</button>
       <div id="hint" class="hint-chip" hidden></div>
     </section>
@@ -59,7 +59,7 @@
         <div id="wcfIntro">
           <h3>Which level was hit first?</h3>
           <p class="hint">A 5m candle shows its high and low, but not which came first. Tracebar reads the five 1m candles inside it and tells you — or says plainly when the data cannot tell.</p>
-          <button class="btn accent wide" id="tryWcf">Analyse the latest 5m candle</button>
+          <button class="btn accent wide" id="tryWcf">Analyse latest closed 5m candle</button>
           <p class="hint small">Or switch to <b>5m</b> and tap any candle. Drag the ▲ / ▼ lines to set your two levels.</p>
         </div>
         <div id="wcfBody" hidden>

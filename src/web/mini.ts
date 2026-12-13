@@ -15,6 +15,10 @@ export interface MiniOptions {
   lower: number;
   decisiveIndex?: number;
   changes?: ChildChange[];
+  /** Outline changed minutes (revised / added / removed). */
+  outlineChanged?: boolean;
+  /** Minute highlighted by the user (hover / tap / keyboard). */
+  focusIndex?: number;
   /** Shared price range so Then and Now panels are comparable. */
   range?: { min: number; max: number };
   theme?: Theme;
@@ -56,6 +60,16 @@ export function drawMini(canvas: HTMLCanvasElement, bars: readonly (MiniBar | nu
       ctx.fillRect(cw * i + 2, top - 4, cw - 4, bottom - top + 8);
     }
     const ch = o.changes?.[i];
+    if (i === o.focusIndex) {
+      ctx.fillStyle = 'rgba(88,166,255,0.16)';
+      ctx.fillRect(cw * i + 1, top - 5, cw - 2, bottom - top + 10);
+    }
+    if (o.outlineChanged && (ch === 'revised' || ch === 'added' || ch === 'removed')) {
+      ctx.strokeStyle = th.warn;
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(cw * i + 2.5, top - 3.5, cw - 5, bottom - top + 7);
+      ctx.lineWidth = 1;
+    }
     if (!b) {
       ctx.strokeStyle = th.warn;
       ctx.setLineDash([3, 3]);

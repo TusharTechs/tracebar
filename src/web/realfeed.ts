@@ -19,7 +19,7 @@ export type WireBar = [number, number, number, number, number, number, 'c' | 'p'
 
 export interface MarketStatus {
   state: 'open' | 'closed' | 'unknown';
-  source: 'provider' | 'schedule';
+  source: 'provider' | 'schedule' | 'quotes';
   reason: string;
   lastDataT: number | null;
 }

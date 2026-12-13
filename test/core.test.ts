@@ -342,3 +342,53 @@ test('then/now: a pending pin that closes with no new data is "resolved", not "c
   assert.equal(cmp.resolved, true);
   assert.throws(() => comparePin(new MarketSeries('Z'), pin, P + 400));
 });
+
+test('whichCameFirst wording: never asserts what live samples cannot show', () => {
+  const P = 1_700_000_100 - (1_700_000_100 % 300);
+  const mk = (h: number, l: number, status: 'confirmed' | 'provisional', k: number) => ({ t: P + k * 60, o: (h + l) / 2, h, l, c: (h + l) / 2, v: 1, status, rev: 1 });
+  const run = (children: (ReturnType<typeof mk> | undefined)[], upper = 110, lower = 90, closed = true) =>
+    whichCameFirst({ parentT: P, childInterval: 60, children, upper, lower, closed });
+
+  // missing prefix -> insufficient evidence
+  let r = run([undefined, mk(111, 95, 'confirmed', 1), mk(100, 100, 'confirmed', 2), mk(100, 100, 'confirmed', 3), mk(100, 100, 'confirmed', 4)]);
+  assert.equal(r.certainty, 'insufficient');
+  assert.equal(r.basis, 'none');
+  assert.match(r.explanation, /^Minute 1 is missing\./);
+
+  // provisional prefix -> "observed", and no claim that earlier minutes reached neither
+  r = run([mk(100, 95, 'provisional', 0), mk(100, 95, 'provisional', 1), mk(100, 95, 'provisional', 2), mk(111, 95, 'provisional', 3), mk(100, 95, 'provisional', 4)]);
+  assert.equal(r.certainty, 'provisional');
+  assert.equal(r.explanation, 'First observed upper touch in minute 4. Earlier sampled prices may miss a touch.');
+  assert.doesNotMatch(r.explanation, /reached/);
+
+  // confirmed prefix, decisive minute 2, later gap -> still confirmed; singular wording
+  r = run([mk(100, 95, 'confirmed', 0), mk(100, 89, 'confirmed', 1), undefined, mk(100, 100, 'confirmed', 3), undefined]);
+  assert.equal(r.verdict, 'lower_first');
+  assert.equal(r.certainty, 'confirmed');
+  assert.equal(r.explanation, 'Minute 1 reached neither level; lower level reached first in minute 2.');
+  assert.doesNotMatch(r.explanation, /1–1/);
+
+  // confirmed prefix, provisional decisive minute
+  r = run([mk(100, 95, 'confirmed', 0), mk(100, 95, 'confirmed', 1), mk(111, 95, 'provisional', 2), undefined, undefined], 110, 90, false);
+  assert.equal(r.certainty, 'provisional');
+  assert.match(r.explanation, /^Minutes 1–2 reached neither level \(confirmed\)\. First observed upper touch in minute 3/);
+
+  // both hits in one minute -> ambiguous
+  r = run([mk(100, 95, 'confirmed', 0), mk(111, 89, 'confirmed', 1), mk(100, 95, 'confirmed', 2), mk(100, 95, 'confirmed', 3), mk(100, 95, 'confirmed', 4)]);
+  assert.equal(r.verdict, 'ambiguous');
+  assert.match(r.explanation, /does not record which came first/);
+
+  // neither
+  r = run([0, 1, 2, 3, 4].map((k) => mk(100, 95, 'confirmed', k)));
+  assert.equal(r.verdict, 'neither');
+  assert.equal(r.certainty, 'confirmed');
+
+  // equality to the threshold counts as reaching it
+  r = run([mk(110, 95, 'confirmed', 0), mk(100, 90, 'confirmed', 1), mk(100, 95, 'confirmed', 2), mk(100, 95, 'confirmed', 3), mk(100, 95, 'confirmed', 4)]);
+  assert.equal(r.verdict, 'upper_first');
+  assert.equal(r.decisiveIndex, 0);
+
+  // invalid / inverted levels
+  assert.equal(run([0, 1, 2, 3, 4].map((k) => mk(100, 95, 'confirmed', k)), 90, 110).verdict, 'invalid');
+  assert.equal(run([0, 1, 2, 3, 4].map((k) => mk(100, 95, 'confirmed', k)), NaN, 90).verdict, 'invalid');
+});

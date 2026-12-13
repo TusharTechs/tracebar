@@ -7,8 +7,8 @@ import type { Pin, PinComparison } from '../core/pin.ts';
 import { headline } from '../core/firstTouch.ts';
 import type { FirstTouchResult } from '../core/firstTouch.ts';
 import { recoveryScenario } from '../core/fixtures.ts';
-import { createChart, fmtFullTime, fmtPrice } from './chart.ts';
-import type { ChartSnapshot, TracebarChart } from './chart.ts';
+import { createChart, fmtFullTime, fmtPrice, tzLabel } from './chart.ts';
+import type { ChartSnapshot, Selection, TracebarChart } from './chart.ts';
 import { drawMini } from './mini.ts';
 import type { MiniBar } from './mini.ts';
 import { RelayClient, fetchSnapshot } from './realfeed.ts';
@@ -55,6 +55,23 @@ let pins: Pin[] = [];
 const PIN_KEY = 'tracebar.pins.v1';
 const marketPins: Record<string, Pin[]> = loadStoredPins();
 let shareEvidence: string | null = null;
+/** Which pin card is expanded in Then / Now (one at a time; default newest). */
+let openPin: Pin | null = null;
+
+/** What to restore when leaving the recovery demo. */
+interface ViewSnapshot {
+  mode: 'market' | 'lab';
+  symbol: string;
+  interval: number;
+  viewport: { rightT: number; spacing: number; following: boolean };
+  selection: Selection | null;
+  tab: string;
+}
+let demoReturn: ViewSnapshot | null = null;
+
+function currentTab(): string {
+  return document.querySelector<HTMLButtonElement>('.tabs button.on')?.dataset.tab ?? 'wcf';
+}
 
 function loadStoredPins(): Record<string, Pin[]> {
   try {
@@ -105,9 +122,11 @@ function ensureRelay(): RelayClient {
   return relay;
 }
 
-function startMarket(sym: string): void {
+function startMarket(sym: string, restore?: ViewSnapshot): void {
   teardown();
   symbol = sym;
+  if (restore) interval = restore.interval;
+  syncTf();
   const series = new MarketSeries(sym, 20_000);
   const now = () => Date.now() / 1000;
   const chart = createChart($('chart'), { series, interval, clock: now, source: 'Twelve Data', priceDecimals: DECIMALS[sym] ?? 2, collapseGapsOver: COLLAPSE[sym] ?? 0 });
@@ -209,6 +228,11 @@ function startMarket(sym: string): void {
     }
     if (first) {
       chart.scrollToLatest();
+      if (restore) {
+        chart.setViewport(restore.viewport);
+        if (restore.selection && series.bars(restore.selection.interval).length) chart.setSelection(restore.selection);
+        restore = undefined;
+      }
       logEvent(`Loaded ${snap.bars.length} 1m bars from Twelve Data`, 'state');
     } else if (series.revision !== before) logEvent(`Reconciled ${n} bars after reconnect`, 'repaired');
     hideBanner();
@@ -217,6 +241,8 @@ function startMarket(sym: string): void {
 
   session = s;
   pins = (marketPins[sym] ?? []).slice();
+  openPin = null;
+  if (restore) selectTab(restore.tab === 'pins' && !pins.length ? 'wcf' : restore.tab);
   r.subscribe(sym);
   wireChart(chart);
   void load();
@@ -297,19 +323,42 @@ function startLab(): void {
   renderChrome();
 }
 
+function snapshotView(): ViewSnapshot | null {
+  const s = session;
+  if (!s || s.kind === 'demo') return demoReturn;
+  return { mode: s.kind === 'lab' ? 'lab' : 'market', symbol, interval: s.chart.interval, viewport: s.chart.getViewport(), selection: s.chart.getSelection(), tab: currentTab() };
+}
+
+/** Leave the demo and put the previous view back. */
+function exitDemo(): void {
+  const back = demoReturn;
+  demoReturn = null;
+  if (!back) {
+    setMode('market');
+    return;
+  }
+  if (back.mode === 'lab') {
+    interval = back.interval;
+    setMode('lab');
+    selectTab(back.tab === 'pins' ? 'wcf' : back.tab);
+  } else startMarket(back.symbol, back);
+}
+
 function startDemo(): void {
+  demoReturn = snapshotView();
   if (relay) {
     relay.destroy();
     relay = null;
   }
   teardown();
+  // The demo owns its own series and clock: replay ticks and timers never touch a live store.
   const series = new MarketSeries('SIM:BTC/USD');
   const sc = recoveryScenario(Math.floor(Date.now() / 1000) - 600, 7);
   let simNow = sc.bucketT + 10;
   const now = () => simNow;
   interval = 300;
   syncTf();
-  const chart = createChart($('chart'), { series, interval: 300, clock: now, rightOffsetBars: 10, source: 'Simulated', priceDecimals: 2 });
+  const chart = createChart($('chart'), { series, interval: 300, clock: now, rightOffsetBars: 4, source: 'Simulated', priceDecimals: 2 });
   series.setHistory(sc.history);
   const m2from = sc.bucketT + 60;
   const m2to = sc.bucketT + 120;
@@ -317,54 +366,58 @@ function startDemo(): void {
   // Step 1: the connection dropped during minute 2, so minute 2 is missing.
   for (const t of sc.liveTicks) if (!inM2(t.ts)) series.applyTick(t);
   simNow = sc.closeTime;
-  chart.time.spacing = 22;
-  chart.scrollToLatest();
-  chart.setSelection({ parentT: sc.bucketT, interval: 300, upper: sc.upper, lower: sc.lower });
+  const pinnedLevels = { upper: sc.upper, lower: sc.lower };
+  chart.setSelection({ parentT: sc.bucketT, interval: 300, ...pinnedLevels });
+  // Same framing for steps 1-3, so the unchanged 5m OHLC is visibly unchanged.
+  const frame = () => chart.frameCandle(sc.bucketT, 0.66);
+  frame();
+  requestAnimationFrame(frame);
   pins = [createPin(series, sc.bucketT, 300, sc.upper, sc.lower, simNow)];
+  openPin = pins[0] ?? null;
 
   session = { kind: 'demo', source: 'synthetic', symbol: 'SIM:BTC/USD', chart, series, now, stop: () => chart.destroy() };
   wireChart(chart);
   renderChrome();
-  const tag = (n: number) => `<div class="step">Step ${n} of 4 · <span class="simtag">SIMULATED</span></div>`;
   const verdictNow = () => {
     const r = chart.getAnalysis();
     return r ? `<b class="v ${r.certainty}">${headline(r)}</b>` : '';
   };
+  const caption = (n: number, text: string, actions: string, bind: () => void) =>
+    showBanner(`<div class="cap"><span class="step">Step ${n}/4</span> <span class="simtag">SIMULATED</span> ${text}</div><div class="acts">${actions}</div>`, bind);
 
   const step1 = () =>
-    showBanner(
-      tag(1) +
-        `A 5m candle forms from live ticks. The connection dropped during <b>minute 2</b>, so that minute is missing.<br>` +
-        `Answer: ${verdictNow()}. The first touch could be hidden in minute 2, so Tracebar will not guess. 📌 Pinned.` +
-        `<div class="row"><button class="btn accent" id="next">Reconnect: late ticks arrive →</button></div>`,
+    caption(
+      1,
+      `Connection dropped in <b>minute 2</b> → ${verdictNow()}. 📌 Pinned.`,
+      `<button class="btn accent" id="next">Reconnect →</button>`,
       () => ($('next').onclick = step2),
     );
   const step2 = () => {
     for (const t of sc.liveTicks) if (inM2(t.ts)) series.applyTick(t);
     pins.push(createPin(series, sc.bucketT, 300, sc.upper, sc.lower, simNow));
+    openPin = pins.at(-1) ?? null;
     renderPins();
-    showBanner(
-      tag(2) +
-        `The relay replays minute 2 from live ticks, but the ticks of a sharp dip were lost.<br>` +
-        `Answer: ${verdictNow()}. It is the <b>first observed</b> boundary, built from unconfirmed data, so it is not presented as fact. 📌 Pinned.` +
-        `<div class="row"><button class="btn accent" id="next">Provider confirms the minutes →</button></div>`,
+    caption(
+      2,
+      `Late live ticks fill minute 2, but a dip was not sampled → ${verdictNow()}. 📌 Pinned.`,
+      `<button class="btn accent" id="next">Provider confirms →</button>`,
       () => ($('next').onclick = step3),
     );
   };
   const step3 = () => {
     for (const b of sc.confirmed) series.applyConfirmed(b);
     simNow += 20;
-    const cmp = comparePin(series, pins[1] as Pin, simNow);
-    renderPins();
-    showBanner(
-      tag(3) +
-        `The provider's <b>confirmed</b> minute 2 contains the dip.<br>` +
-        `Answer: ${verdictNow()}. Was: <b class="v provisional">${headline(cmp.pin.result)}</b>.<br>` +
-        `The 5m candle's OHLC is <b>${cmp.parentOhlcChanged ? 'different' : 'identical'}</b>, so an ordinary chart would show no change. See <b>Then / Now</b>.` +
-        `<div class="row"><button class="btn accent" id="next">Narrow the levels →</button><button class="btn" id="seePins">Open Then / Now</button></div>`,
+    // Bring the decisive comparison (pin 2: provisional -> confirmed) into view.
+    openPin = pins[1] ?? null;
+    selectTab('pins');
+    revealOpenPin();
+    caption(
+      3,
+      `Provider confirms minute 2 → ${verdictNow()}. Same 5m candle, different first touch.`,
+      `<button class="btn" id="narrow">Try narrower levels</button><button class="btn" id="replay">Replay</button>`,
       () => {
-        $('next').onclick = step4;
-        $('seePins').onclick = () => selectTab('pins');
+        $('narrow').onclick = step4;
+        $('replay').onclick = startDemo;
       },
     );
   };
@@ -374,15 +427,15 @@ function startDemo(): void {
       const r = m1.h - m1.l;
       chart.setSelection({ parentT: sc.bucketT, interval: 300, upper: Math.round((m1.h - r * 0.1) * 100) / 100, lower: Math.round((m1.l + r * 0.1) * 100) / 100 });
     }
-    showBanner(
-      tag(4) +
-        `Now both levels sit inside <b>minute 1</b>'s range.<br>` +
-        `Answer: ${verdictNow()}. A 1m candle does not record which extreme came first, so the honest answer is "ambiguous", not a guess.` +
-        `<div class="row"><button class="btn" id="replay">Replay</button><button class="btn" id="closeBanner">Close</button><button class="btn accent" id="live">Back to live markets</button></div>`,
+    renderPins();
+    caption(
+      4,
+      `Your levels now sit inside <b>minute 1</b>'s range → ${verdictNow()}. Pins keep their own levels.`,
+      `<button class="btn" id="restoreLv">Restore pinned levels</button><button class="btn" id="replay">Replay</button><button class="btn accent" id="live">Exit demo</button>`,
       () => {
+        $('restoreLv').onclick = () => chart.setSelection({ parentT: sc.bucketT, interval: 300, ...pinnedLevels });
         $('replay').onclick = startDemo;
-        $('closeBanner').onclick = hideBanner;
-        $('live').onclick = () => setMode('market');
+        $('live').onclick = exitDemo;
       },
     );
   };
@@ -395,6 +448,7 @@ function teardown(): void {
   session?.stop();
   session = null;
   pins = [];
+  openPin = null;
   hideBanner();
   renderPins();
   $('log').innerHTML = '';
@@ -463,7 +517,7 @@ function renderAnalysis(r: FirstTouchResult | null): void {
   c.textContent = r.certainty === 'insufficient' ? 'insufficient evidence' : r.certainty;
   c.className = 'tag ' + r.certainty;
   $('coverage').textContent = `${r.present}/${r.expected} minutes`;
-  $('candleTime').textContent = fmtFullTime(sel.parentT);
+  $('candleTime').textContent = `Selected ${fmtFullTime(sel.parentT)} ${tzLabel()}`;
   $('expl').textContent = r.explanation;
   $('evid').textContent = r.evidence;
   const up = $<HTMLInputElement>('upper');
@@ -539,6 +593,20 @@ async function shareView(): Promise<void> {
 
 // ---------------- Then / Now panel ----------------
 
+function pinTitle(p: Pin): string {
+  return `${p.symbol} · ${p.interval / 60}m · ${fmtFullTime(p.parentT)} ${tzLabel()}`;
+}
+
+function revealOpenPin(): void {
+  requestAnimationFrame(() => {
+    const el = document.querySelector<HTMLElement>('#pinList .pin.open');
+    if (!el) return;
+    $('tab-pins').scrollTop = 0;
+    // On narrow screens the panel sits below the chart: bring the comparison up.
+    if (window.matchMedia('(max-width: 900px)').matches) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  });
+}
+
 function renderPins(): void {
   const list = $('pinList');
   const count = $('pinCount');
@@ -551,70 +619,223 @@ function renderPins(): void {
     return;
   }
   s.chart.setMarkers(pins.map((p, i) => ({ t: p.parentT, label: `📌${i + 1}` })));
-  if (list.childElementCount !== pins.length) {
+  if (openPin && !pins.includes(openPin)) openPin = null;
+  const open = openPin ?? pins.at(-1) ?? null;
+  // Newest first; only one card is expanded, the rest are one-line history rows.
+  const order = pins.map((p, i) => ({ p, n: i + 1 })).reverse();
+  const key = order.map((o) => `${o.n}${o.p === open ? '*' : ''}`).join(',');
+  if (list.dataset.key !== key) {
+    list.dataset.key = key;
     list.innerHTML = '';
-    pins.forEach((p, i) => {
+    for (const { p, n } of order) {
       const el = document.createElement('div');
-      el.className = 'pin';
-      el.innerHTML = `
-        <div class="head"><button class="link" title="Show on chart">📌${i + 1} · ${fmtFullTime(p.parentT)} · ${p.interval / 60}m</button><button class="x" title="Remove pin" aria-label="Remove pin">✕</button></div>
-        <div class="alert" hidden></div>
+      const isOpen = p === open;
+      el.className = 'pin' + (isOpen ? ' open' : ' row');
+      el.innerHTML = isOpen
+        ? `
+        <div class="head"><button class="link" title="Show this candle and its pinned levels on the chart">📌${n} · ${escapeHtml(pinTitle(p))}</button><button class="x" title="Remove pin" aria-label="Remove pin ${n}">✕</button></div>
+        <div class="lv">Pinned question: which is reached first, <span class="c-upper">▲ ${fmtPrice(p.upper, decimalsOf(p))}</span> or <span class="c-lower">▼ ${fmtPrice(p.lower, decimalsOf(p))}</span>?</div>
+        <div class="lvwarn" hidden><span></span> <button class="btn small restore">Restore pinned levels</button></div>
+        <div class="ptitle"></div>
+        <div class="ohlcrow"></div>
         <div class="cols">
-          <div><h5>THEN</h5><canvas class="mini then"></canvas><div class="v then-v"></div><div class="ohlc then-o"></div></div>
-          <div><h5 class="now-h">NOW</h5><canvas class="mini now"></canvas><div class="v now-v"></div><div class="ohlc now-o"></div></div>
+          <div><h5>THEN · pinned</h5><canvas class="mini then" tabindex="0" aria-label="Pinned 1m minutes"></canvas><div class="v then-v"></div><div class="dec then-d"></div></div>
+          <div><h5 class="now-h">NOW</h5><canvas class="mini now" tabindex="0" aria-label="Current 1m minutes"></canvas><div class="v now-v"></div><div class="dec now-d"></div></div>
         </div>
-        <p class="summary"></p>`;
+        <p class="evline"></p>
+        <ul class="deltas"></ul>
+        <p class="minute-detail" hidden></p>
+        <p class="summary"></p>`
+        : `<button class="rowbtn" title="Expand"><span>📌${n} · ${escapeHtml(fmtFullTime(p.parentT))}</span> <span class="rowv"></span> <span class="chev">▸</span></button><button class="x" title="Remove pin" aria-label="Remove pin ${n}">✕</button>`;
       (el.querySelector('.x') as HTMLButtonElement).onclick = () => {
         pins = pins.filter((x) => x !== p);
         savePins();
         renderPins();
       };
-      (el.querySelector('.link') as HTMLButtonElement).onclick = () => {
-        interval = p.interval;
-        syncTf();
-        s.chart.setInterval(p.interval);
-        s.chart.setSelection({ parentT: p.parentT, interval: p.interval, upper: p.upper, lower: p.lower });
-        selectTab('wcf');
-      };
+      if (isOpen) {
+        const restore = () => {
+          interval = p.interval;
+          syncTf();
+          s.chart.setInterval(p.interval);
+          s.chart.setSelection({ parentT: p.parentT, interval: p.interval, upper: p.upper, lower: p.lower });
+          renderPins();
+        };
+        (el.querySelector('.link') as HTMLButtonElement).onclick = () => {
+          restore();
+          s.chart.frameCandle(p.parentT);
+        };
+        (el.querySelector('.restore') as HTMLButtonElement).onclick = restore;
+        wireMinuteFocus(el);
+      } else {
+        (el.querySelector('.rowbtn') as HTMLButtonElement).onclick = () => {
+          openPin = p;
+          renderPins();
+        };
+      }
+      el.dataset.n = String(n);
       list.appendChild(el);
-    });
+    }
   }
-  pins.forEach((p, i) => fillPin(list.children[i] as HTMLElement, comparePin(s.series, p, s.now())));
+  for (const el of Array.from(list.children) as HTMLElement[]) {
+    const p = pins[Number(el.dataset.n) - 1];
+    if (!p) continue;
+    const cmp = comparePin(s.series, p, s.now());
+    if (el.classList.contains('open')) fillPin(el, cmp);
+    else (el.querySelector('.rowv') as HTMLElement).textContent = cmp.verdictChanged || cmp.resolved ? `${headline(p.result)} → ${headline(cmp.now.result)}` : headline(cmp.now.result);
+  }
   // Keep the Pin button state in step with the pin list.
   if (session) renderAnalysis(session.chart.getAnalysis());
 }
 
+function decimalsOf(p: Pin): number {
+  return DECIMALS[p.symbol] ?? 2;
+}
+
+function hhmm(t: number): string {
+  return fmtFullTime(t).split(' ').at(-1) ?? '';
+}
+
+/** One sentence that explains the change, derived only from the evidence. */
+function evidenceLine(cmp: PinComparison, d: number): string {
+  const then = cmp.pin.result;
+  const now = cmp.now.result;
+  const f = (x: number) => fmtPrice(x, d);
+  if (!cmp.verdictChanged) return '';
+  const k = now.decisiveIndex;
+  const nb = k >= 0 ? cmp.now.children[k] : null;
+  const tb = k >= 0 ? cmp.pin.children[k] : null;
+  const change = k >= 0 ? cmp.childChanges[k] : 'same';
+  const kind = change === 'added' ? 'late-arriving' : change === 'revised' ? 'revised' : change === 'confirmed-same' ? 'confirmed' : '';
+  if ((now.verdict === 'upper_first' || now.verdict === 'lower_first') && nb) {
+    const lower = now.verdict === 'lower_first';
+    const field = lower ? 'low' : 'high';
+    const v = lower ? nb.l : nb.h;
+    const was = tb ? (lower ? tb.l : tb.h) : null;
+    const level = lower ? cmp.pin.lower : cmp.pin.upper;
+    const verb = lower ? (v < level ? 'fell below' : 'touched') : v > level ? 'rose above' : 'touched';
+    let line = `Minute ${k + 1}'s ${kind ? kind + ' ' : ''}${field} (${f(v)}${was !== null && was !== v ? `, was ${f(was)}` : ''}) ${verb} your ${lower ? 'lower' : 'upper'} level (${f(level)})`;
+    if ((then.verdict === 'upper_first' || then.verdict === 'lower_first') && then.decisiveIndex > k) {
+      line += `, before the ${then.verdict === 'upper_first' ? 'upper' : 'lower'} ${then.certainty === 'confirmed' ? 'touch' : 'observation'} in minute ${then.decisiveIndex + 1}.`;
+    } else if (then.verdict === 'unknown') {
+      line += `. When pinned, minute ${then.decisiveIndex + 1} was missing, so the order could not be known.`;
+    } else line += '.';
+    return line;
+  }
+  if (now.verdict === 'ambiguous' && k >= 0) return `Minute ${k + 1} now contains both levels; a 1m candle does not record which came first.`;
+  if (now.verdict === 'unknown' && k >= 0) return `Minute ${k + 1} is now missing, so the order can no longer be decided.`;
+  return '';
+}
+
+function deltaItems(cmp: PinComparison, d: number): string[] {
+  const f = (x: number) => fmtPrice(x, d);
+  const out: string[] = [];
+  cmp.childChanges.forEach((c, i) => {
+    if (c === 'same') return;
+    const a = cmp.pin.children[i];
+    const b = cmp.now.children[i];
+    const t = cmp.pin.parentT + i * 60;
+    const head = `Minute ${i + 1} · ${hhmm(t)}`;
+    if (c === 'added' && b) out.push(`${head}: arrived late (${b.status}) · H ${f(b.h)} · L ${f(b.l)}`);
+    else if (c === 'removed') out.push(`${head}: no longer present`);
+    else if (c === 'confirmed-same') return;
+    else if (c === 'revised' && a && b) {
+      const parts: string[] = [];
+      if (a.l !== b.l) parts.push(`low ${f(a.l)} → ${f(b.l)}`);
+      if (a.h !== b.h) parts.push(`high ${f(a.h)} → ${f(b.h)}`);
+      if (a.o !== b.o) parts.push(`open ${f(a.o)} → ${f(b.o)}`);
+      if (a.c !== b.c) parts.push(`close ${f(a.c)} → ${f(b.c)}`);
+      out.push(`${head}: ${parts.join(', ')} (${a.status} → ${b.status})`);
+    }
+  });
+  const same = cmp.childChanges.map((c, i) => (c === 'confirmed-same' ? i + 1 : 0)).filter(Boolean);
+  if (same.length) out.push(`${same.length > 1 ? 'Minutes' : 'Minute'} ${same.join(', ')}: confirmed by the provider, values unchanged`);
+  return out;
+}
+
 function fillPin(el: HTMLElement, cmp: PinComparison): void {
   const p = cmp.pin;
+  const d = decimalsOf(p);
+  const f = (x: number) => fmtPrice(x, d);
+  // One common y-domain for both sides, including both pinned levels.
   const all = [...p.children, ...cmp.now.children].filter(Boolean) as MiniBar[];
   const range = { min: Math.min(p.lower, ...all.map((b) => b.l)), max: Math.max(p.upper, ...all.map((b) => b.h)) };
-  drawMini(el.querySelector('canvas.then') as HTMLCanvasElement, p.children, { upper: p.upper, lower: p.lower, decisiveIndex: p.result.decisiveIndex, range });
-  drawMini(el.querySelector('canvas.now') as HTMLCanvasElement, cmp.now.children, { upper: p.upper, lower: p.lower, decisiveIndex: cmp.now.result.decisiveIndex, changes: cmp.childChanges, range });
+  const focus = Number(el.dataset.focus ?? -1);
+  drawMini(el.querySelector('canvas.then') as HTMLCanvasElement, p.children, { upper: p.upper, lower: p.lower, decisiveIndex: p.result.decisiveIndex, changes: cmp.childChanges, outlineChanged: true, focusIndex: focus, range });
+  drawMini(el.querySelector('canvas.now') as HTMLCanvasElement, cmp.now.children, { upper: p.upper, lower: p.lower, decisiveIndex: cmp.now.result.decisiveIndex, changes: cmp.childChanges, outlineChanged: true, focusIndex: focus, range });
+  const side = (r: FirstTouchResult) => r.verdict === 'upper_first' || r.verdict === 'lower_first';
+  const title = el.querySelector('.ptitle') as HTMLElement;
+  title.textContent = cmp.silentChange
+    ? side(p.result) && side(cmp.now.result)
+      ? 'Same 5m candle. Different first touch.'
+      : 'Same 5m candle. Different answer.'
+    : cmp.verdictChanged
+      ? 'The answer changed, and so did the 5m candle.'
+      : cmp.resolved
+        ? 'Candle closed. No data changed.'
+        : p.result.certainty !== cmp.now.result.certainty
+          ? `Same answer, now ${cmp.now.result.certainty}.`
+          : 'No change since pinned.';
+  el.classList.toggle('changed', cmp.verdictChanged);
+  const ohlc = (b: typeof p.parent) => (b ? `O ${f(b.o)} · H ${f(b.h)} · L ${f(b.l)} · C ${f(b.c)}` : 'no candle');
+  (el.querySelector('.ohlcrow') as HTMLElement).innerHTML = cmp.parentOhlcChanged
+    ? `<div><b>5m then</b> ${escapeHtml(ohlc(p.parent))}</div><div><b>5m now</b> ${escapeHtml(ohlc(cmp.now.parent))}</div>`
+    : `<div><b>5m OHLC, identical then and now</b> ${escapeHtml(ohlc(cmp.now.parent))}</div>`;
   const tv = el.querySelector('.then-v') as HTMLElement;
   const nv = el.querySelector('.now-v') as HTMLElement;
   tv.textContent = headline(p.result);
   tv.className = 'v then-v ' + p.result.certainty;
   nv.textContent = headline(cmp.now.result);
   nv.className = 'v now-v ' + cmp.now.result.certainty;
-  const d = DECIMALS[session?.symbol ?? ''] ?? 2;
-  const o = (b: typeof p.parent) => (b ? `O ${fmtPrice(b.o, d)}  H ${fmtPrice(b.h, d)}\nL ${fmtPrice(b.l, d)}  C ${fmtPrice(b.c, d)}` : 'no candle');
-  (el.querySelector('.then-o') as HTMLElement).innerText = o(p.parent);
-  (el.querySelector('.now-o') as HTMLElement).innerText = o(cmp.now.parent);
-  const alert = el.querySelector('.alert') as HTMLElement;
-  const certaintyChanged = cmp.pin.result.certainty !== cmp.now.result.certainty;
-  alert.hidden = !cmp.verdictChanged && !certaintyChanged && !cmp.resolved;
-  alert.className = 'alert' + (cmp.verdictChanged ? '' : ' ok');
-  alert.textContent = cmp.silentChange
-    ? '⚠ Conclusion changed — the candle OHLC is identical'
-    : cmp.verdictChanged
-      ? '⚠ Conclusion changed'
-      : cmp.resolved
-        ? '✓ Candle closed — no data changed'
-        : certaintyChanged
-          ? `✓ Same side, certainty now: ${cmp.now.result.certainty}`
-          : '';
-  el.classList.toggle('changed', cmp.verdictChanged);
+  const dec = (r: FirstTouchResult) => (r.decisiveIndex >= 0 ? `decided by minute ${r.decisiveIndex + 1} · ${hhmm(p.parentT + r.decisiveIndex * 60)}` : '');
+  (el.querySelector('.then-d') as HTMLElement).textContent = dec(p.result);
+  (el.querySelector('.now-d') as HTMLElement).textContent = dec(cmp.now.result);
+  (el.querySelector('.evline') as HTMLElement).textContent = evidenceLine(cmp, d);
+  (el.querySelector('.deltas') as HTMLElement).innerHTML = deltaItems(cmp, d)
+    .map((x) => `<li>${escapeHtml(x)}</li>`)
+    .join('');
+  // A different current selection on this candle is a user edit, not a data revision.
+  const sel = session?.chart.getSelection();
+  const warn = el.querySelector('.lvwarn') as HTMLElement;
+  const differs = !!sel && sel.parentT === p.parentT && (sel.upper !== p.upper || sel.lower !== p.lower);
+  warn.hidden = !differs;
+  if (differs && sel) (warn.querySelector('span') as HTMLElement).textContent = `Pinned levels differ from your current levels (▲ ${f(sel.upper)} · ▼ ${f(sel.lower)}). This pin still answers its original question.`;
   (el.querySelector('.summary') as HTMLElement).textContent = cmp.summary;
+  // Minute detail for the focused child (interactive evidence).
+  const md = el.querySelector('.minute-detail') as HTMLElement;
+  if (focus >= 0) {
+    const a = p.children[focus];
+    const b = cmp.now.children[focus];
+    const desc = (x: typeof a, label: string) => (x ? `${label}: H ${f(x.h)} · L ${f(x.l)} (${x.status})` : `${label}: missing`);
+    md.hidden = false;
+    md.textContent = `Minute ${focus + 1} · ${hhmm(p.parentT + focus * 60)}–${hhmm(p.parentT + (focus + 1) * 60)} ${tzLabel()} · ${desc(a, 'then')} · ${desc(b, 'now')} · source: ${session?.source === 'twelvedata' ? 'Twelve Data' : 'simulated'}`;
+  } else md.hidden = true;
+}
+
+/** Hover, tap or arrow keys on either mini chart select the same minute on both sides. */
+function wireMinuteFocus(el: HTMLElement): void {
+  const set = (i: number) => {
+    el.dataset.focus = String(i);
+    const s = session;
+    const p = pins[Number(el.dataset.n) - 1];
+    if (s && p) fillPin(el, comparePin(s.series, p, s.now()));
+  };
+  for (const c of Array.from(el.querySelectorAll<HTMLCanvasElement>('canvas.mini'))) {
+    const at = (e: PointerEvent) => Math.max(0, Math.min(4, Math.floor((e.offsetX / (c.clientWidth || 1)) * 5)));
+    c.addEventListener('pointermove', (e) => set(at(e)));
+    c.addEventListener('pointerdown', (e) => set(at(e)));
+    c.addEventListener('pointerleave', (e) => {
+      if (e.pointerType === 'mouse') set(-1);
+    });
+    c.addEventListener('keydown', (e) => {
+      const cur = Number(el.dataset.focus ?? -1);
+      if (e.key === 'ArrowRight') set(Math.min(4, cur + 1));
+      else if (e.key === 'ArrowLeft') set(Math.max(0, cur < 0 ? 0 : cur - 1));
+      else if (e.key === 'Escape') set(-1);
+      else return;
+      e.preventDefault();
+    });
+    c.addEventListener('blur', () => set(-1));
+  }
 }
 
 // ---------------- status / data panel ----------------
@@ -660,7 +881,7 @@ function renderStatus(): void {
     const m = s.market;
     if (m) {
       const last = m.lastDataT ? `last bar ${fmtFullTime(m.lastDataT)}` : '';
-      setPill('mkt', m.state === 'open' ? 'open' : m.state === 'closed' ? 'closed' : 'idle', m.state === 'open' ? 'market open' : m.state === 'closed' ? `market closed${last ? ' · ' + last : ''}` : 'market status unknown', m.reason);
+      setPill('mkt', m.state === 'open' ? 'open' : m.state === 'closed' ? 'closed' : 'idle', m.state === 'open' ? 'market open' : m.state === 'closed' ? `market closed${last ? ' · ' + last : ''}` : m.reason.toLowerCase(), m.reason + (m.source === 'provider' ? ' (provider session flag)' : ''));
     }
   } else if (s.kind === 'lab' && s.ctl && s.feed) {
     const st = s.feed.isConnected ? s.ctl.state : 'disconnected';
@@ -807,7 +1028,7 @@ function init(): void {
     if (session?.kind === 'lab') session.feed?.disconnect(150);
     else if (session?.kind === 'market') relay?.drop();
   });
-  $('demo').addEventListener('click', () => (session?.kind === 'demo' ? setMode('market') : startDemo()));
+  $('demo').addEventListener('click', () => (session?.kind === 'demo' ? exitDemo() : startDemo()));
   $('tryDemo').addEventListener('click', startDemo);
   $('tryWcf').addEventListener('click', tryLatest);
   $('golive').addEventListener('click', () => session?.chart.scrollToLatest());
@@ -857,7 +1078,21 @@ function init(): void {
         ? deepFreeze(
             pins.map((p) => {
               const c = comparePin(session!.series, p, session!.now());
-              return { parentT: p.parentT, upper: p.upper, lower: p.lower, then: headline(p.result), now: headline(c.now.result), conclusionChanged: c.verdictChanged, ohlcChanged: c.parentOhlcChanged, summary: c.summary };
+              return {
+                symbol: p.symbol,
+                mode: session!.kind,
+                interval: p.interval,
+                parentT: p.parentT,
+                parentIso: new Date(p.parentT * 1000).toISOString(),
+                pinnedLevels: { upper: p.upper, lower: p.lower },
+                then: { headline: headline(p.result), verdict: p.result.verdict, certainty: p.result.certainty, reason: p.result.explanation, evidenceRevision: p.result.evidence },
+                now: { headline: headline(c.now.result), verdict: c.now.result.verdict, certainty: c.now.result.certainty, reason: c.now.result.explanation, evidenceRevision: c.now.result.evidence },
+                conclusionChanged: c.verdictChanged,
+                resolvedByClose: c.resolved,
+                ohlcChanged: c.parentOhlcChanged,
+                childChanges: c.childChanges,
+                summary: c.summary,
+              };
             }),
           )
         : [],

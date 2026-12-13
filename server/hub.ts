@@ -20,7 +20,7 @@ export interface Subscriber {
 
 export interface MarketStatus {
   state: 'open' | 'closed' | 'unknown';
-  source: 'provider' | 'schedule';
+  source: 'provider' | 'schedule' | 'quotes';
   reason: string;
   lastDataT: number | null;
 }
@@ -203,10 +203,7 @@ export class Hub {
     const last = ch.series.m1.last();
     const lastDataT = last ? last.t : null;
     if (ch.info.schedule === '24x7') return { state: 'open', source: 'schedule', reason: 'Trades 24/7', lastDataT };
-    if (ch.info.schedule === 'fx' && fxWeekend(new Date())) {
-      // Spot FX closes Fri 17:00 to Sun 17:00 New York. Any quotes in this window are not a live market.
-      return { state: 'closed', source: 'schedule', reason: 'Weekend — FX market closed (reopens Sun 17:00 New York)', lastDataT };
-    }
+
     if (ch.providerOpen !== null && Date.now() - ch.providerOpenAt < 45 * 60_000) {
       return { state: ch.providerOpen ? 'open' : 'closed', source: 'provider', reason: ch.providerOpen ? 'Provider reports market open' : 'Provider reports market closed', lastDataT };
     }
@@ -220,9 +217,10 @@ export class Hub {
       const open = !['Sat', 'Sun'].includes(wd) && mins >= 570 && mins < 960;
       return { state: open ? 'open' : 'closed', source: 'schedule', reason: open ? 'Regular session (holidays not modelled)' : wd === 'Sat' || wd === 'Sun' ? 'Weekend — US market closed' : 'Outside regular session', lastDataT };
     }
-    // FX: provider data decides; treat fresh data as open.
+    // FX without a fresh provider session flag: fresh quotes alone do not prove the
+    // session is open, so say exactly what we know.
     const fresh = lastDataT !== null && Date.now() / 1000 - lastDataT < 15 * 60;
-    return { state: fresh ? 'open' : 'unknown', source: 'schedule', reason: fresh ? 'Provider is publishing quotes' : 'No recent provider data', lastDataT };
+    return { state: 'unknown', source: 'quotes', reason: fresh ? 'Receiving quotes · session unverified' : 'No recent quotes · session unverified', lastDataT };
   }
 
   statusMessage(ch: Channel): object {

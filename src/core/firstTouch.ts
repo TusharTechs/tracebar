@@ -135,15 +135,19 @@ function decide(input: FirstTouchInput): Decision {
   const base = { upper, lower, trace, present, expected };
 
   if (!(upper > lower) || !Number.isFinite(upper) || !Number.isFinite(lower)) {
-    return { ...base, verdict: 'invalid', decisiveIndex: -1, decisiveT: null, basis: 'none', explanation: 'Upper boundary must be above lower boundary.' };
+    return { ...base, verdict: 'invalid', decisiveIndex: -1, decisiveT: null, basis: 'none', explanation: 'The upper level must be above the lower level.' };
   }
 
+  // Wording rule: "reached" only for provider-confirmed evidence; anything that
+  // rests on live samples says "observed" and says what could be missed.
+  const neitherBefore = (i: number) => (i === 1 ? 'Minute 1 reached neither level' : `Minutes 1–${i} reached neither level`);
   let usedProvisional = false;
   for (let i = 0; i < trace.length; i++) {
     const c = trace[i] as ChildTrace;
     const label = minuteLabel(i);
     if (!c.present) {
       if (!closed && trace.slice(i).every((x) => !x.present)) break; // future minutes, not missing
+      const before = i === 0 ? '' : usedProvisional ? ` No level was observed in the live ${i === 1 ? 'minute' : 'minutes'} before it.` : ` ${neitherBefore(i)} (confirmed).`;
       return {
         ...base,
         verdict: 'unknown',
@@ -151,9 +155,10 @@ function decide(input: FirstTouchInput): Decision {
         decisiveT: c.t,
         // Evidence used = minutes before the missing one only.
         basis: i === 0 ? 'none' : usedProvisional ? 'provisional' : 'confirmed',
-        explanation: `${cap(label)} is missing and no boundary was reached before it. The first touch could be hidden in the missing minute.`,
+        explanation: `${cap(label)} is missing.${before} The first touch could be in the missing minute.`,
       };
     }
+    const prefixProvisional = usedProvisional;
     if (c.status !== 'confirmed') usedProvisional = true;
     const basis: Basis = usedProvisional ? 'provisional' : 'confirmed';
     if (c.hitUpper && c.hitLower) {
@@ -163,28 +168,33 @@ function decide(input: FirstTouchInput): Decision {
         decisiveIndex: i,
         decisiveT: c.t,
         basis,
-        explanation: `Both boundaries were reached inside ${label}. A 1m candle does not record which came first.`,
+        explanation: `Both levels are inside ${label}'s range. A 1m candle does not record which came first.` + (i > 0 ? (prefixProvisional ? ' Earlier minutes are live samples.' : ` ${neitherBefore(i)}.`) : ''),
       };
     }
     if (c.hitUpper || c.hitLower) {
-      const which = c.hitUpper ? 'Upper' : 'Lower';
-      return {
-        ...base,
-        verdict: c.hitUpper ? 'upper_first' : 'lower_first',
-        decisiveIndex: i,
-        decisiveT: c.t,
-        basis,
-        explanation:
-          `${which} boundary ${basis === 'confirmed' ? 'reached' : 'observed'} first, in ${label}` +
-          (i === 1 ? '; minute 1 reached neither' : i > 1 ? `; minutes 1–${i} reached neither` : '') +
-          (basis === 'confirmed' ? '.' : '. Based on live minutes the provider has not confirmed yet.'),
-      };
+      const side = c.hitUpper ? 'upper' : 'lower';
+      let explanation: string;
+      if (basis === 'confirmed') {
+        explanation = i === 0 ? `${cap(side)} level reached first, in minute 1.` : `${neitherBefore(i)}; ${side} level reached first in ${label}.`;
+      } else if (prefixProvisional) {
+        explanation = `First observed ${side} touch in ${label}. Earlier sampled prices may miss a touch.`;
+      } else {
+        explanation = (i > 0 ? `${neitherBefore(i)} (confirmed). ` : '') + `First observed ${side} touch in ${label}, a live minute the provider has not confirmed yet.`;
+      }
+      return { ...base, verdict: c.hitUpper ? 'upper_first' : 'lower_first', decisiveIndex: i, decisiveT: c.t, basis, explanation };
     }
   }
 
   const basis: Basis = usedProvisional ? 'provisional' : present > 0 ? 'confirmed' : 'none';
   if (closed && present === expected) {
-    return { ...base, verdict: 'neither', decisiveIndex: -1, decisiveT: null, basis, explanation: 'All minutes present; neither boundary was reached.' };
+    return {
+      ...base,
+      verdict: 'neither',
+      decisiveIndex: -1,
+      decisiveT: null,
+      basis,
+      explanation: basis === 'confirmed' ? `All ${expected} minutes are confirmed; neither level was reached.` : `Neither level was observed in the ${expected} minutes; some are live samples and may miss a touch.`,
+    };
   }
   return {
     ...base,
@@ -192,9 +202,7 @@ function decide(input: FirstTouchInput): Decision {
     decisiveIndex: -1,
     decisiveT: null,
     basis,
-    explanation: closed
-      ? 'Neither boundary reached in the minutes available, but the final minute(s) are missing.'
-      : 'Neither boundary reached yet; the candle is still forming.',
+    explanation: closed ? 'Neither level reached in the minutes available, but the final minute(s) are missing.' : 'Neither level reached yet; the candle is still forming.',
   };
 }
 
