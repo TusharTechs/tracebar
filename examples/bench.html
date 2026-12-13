@@ -123,12 +123,13 @@
       status('timeframe switching…');
       const sw = [];
       for (let i = 0; i < 200; i++) {
+        await sleep(5 + Math.random() * 35); // start at a random point in the frame
         const p = nextRender(chart);
         const t0 = performance.now();
         chart.setInterval(i % 2 ? 60 : 300);
         sw.push((await p).at - t0);
       }
-      R.timeframeSwitch = { ...q(sw), unit: 'ms', note: 'setInterval() to end of next rendered frame (200 toggles)' };
+      R.timeframeSwitch = { ...q(sw), unit: 'ms', note: 'setInterval() at a random time to end of the frame that shows the new timeframe (200 toggles); includes waiting for the next animation frame' };
       chart.setInterval(60);
 
       // 4. 100 create/destroy cycles.

@@ -6,56 +6,56 @@
     "node": "v22.23.3",
     "platform": "darwin 25.6.0",
     "gc": true,
-    "date": "2026-12-13T10:38:58.036Z"
+    "date": "2026-12-13T10:46:29.716Z"
   },
   "results": {
     "ingest.history20k": {
       "n": 15,
-      "p50": 0.682,
-      "p95": 1.713,
-      "p99": 1.713,
-      "max": 2.481,
-      "mean": 0.873,
+      "p50": 0.702,
+      "p95": 1.76,
+      "p99": 1.76,
+      "max": 2.399,
+      "mean": 0.912,
       "unit": "ms",
       "runs": 15
     },
     "ingest.history20kWith5m": {
       "n": 15,
-      "p50": 2.101,
-      "p95": 6.802,
-      "p99": 6.802,
-      "max": 7.83,
-      "mean": 3.02,
+      "p50": 2.086,
+      "p95": 6.623,
+      "p99": 6.623,
+      "max": 7.406,
+      "mean": 2.898,
       "unit": "ms",
       "runs": 15
     },
     "ingest.tickLiveEdge": {
       "n": 34000,
       "p50": 0.333,
-      "p95": 0.709,
-      "p99": 19.667,
-      "max": 806.125,
-      "mean": 0.735,
+      "p95": 0.75,
+      "p99": 1.333,
+      "max": 810.167,
+      "mean": 0.453,
       "unit": "µs",
       "ticks": 34000
     },
     "agg.rebuild20k": {
       "n": 30,
-      "p50": 0.376,
-      "p95": 0.718,
-      "p99": 0.721,
-      "max": 0.762,
-      "mean": 0.425,
+      "p50": 0.401,
+      "p95": 0.707,
+      "p99": 0.711,
+      "max": 0.734,
+      "mean": 0.432,
       "unit": "ms",
       "runs": 30
     },
     "agg.touch": {
       "n": 20000,
-      "p50": 0.208,
+      "p50": 0.167,
       "p95": 0.25,
       "p99": 0.292,
-      "max": 3.916,
-      "mean": 0.202,
+      "max": 9.459,
+      "mean": 0.187,
       "unit": "µs",
       "ops": 20000
     },
@@ -63,32 +63,32 @@
       "n": 10000,
       "p50": 1.5,
       "p95": 1.667,
-      "p99": 1.75,
-      "max": 264.458,
-      "mean": 1.131,
+      "p99": 1.958,
+      "max": 36.333,
+      "mean": 1.113,
       "unit": "µs",
       "switches": 10000
     },
     "multi.perEvent": {
       "n": 122040,
       "p50": 0.333,
-      "p95": 0.583,
-      "p99": 1.25,
-      "max": 569.459,
-      "mean": 0.386,
+      "p95": 0.584,
+      "p99": 1.291,
+      "max": 1468.541,
+      "mean": 0.393,
       "unit": "µs",
       "symbols": 100,
       "events": 122040,
       "wallMs": 69,
-      "eventsPerSecWallIncludingSimulator": 1768148
+      "eventsPerSecWallIncludingSimulator": 1772738
     },
     "burst.10k": {
       "n": 10,
-      "p50": 3.151,
-      "p95": 3.317,
-      "p99": 3.317,
-      "max": 3.932,
-      "mean": 3.217,
+      "p50": 3.183,
+      "p95": 3.876,
+      "p99": 3.876,
+      "max": 4.762,
+      "mean": 3.416,
       "unit": "ms",
       "runs": 10,
       "ticks": 10000
@@ -106,9 +106,9 @@
     "reconnect.repair": {
       "n": 50,
       "p50": 0.002,
-      "p95": 0.008,
-      "p99": 0.049,
-      "max": 0.068,
+      "p95": 0.007,
+      "p99": 0.056,
+      "max": 0.072,
       "mean": 0.005,
       "unit": "ms"
     },
@@ -124,83 +124,83 @@
     "dupOoo.realistic.perTick": {
       "n": 23427,
       "p50": 0.25,
-      "p95": 0.375,
-      "p99": 0.5,
-      "max": 1194.542,
-      "mean": 0.296,
+      "p95": 0.416,
+      "p99": 0.833,
+      "max": 1208.417,
+      "mean": 0.32,
       "unit": "µs"
     },
     "dupOoo.adversarial": {
-      "value": "FAIL (275/300 minutes differ from truth)",
+      "value": "PASS",
       "ticks": 18000,
       "delivered": 23395,
       "duplicatesIgnored": 4866,
       "outOfOrder": 23379,
-      "mismatchedMinutes": 275
+      "mismatchedMinutes": 0
     },
     "dupOoo.adversarial.perTick": {
       "n": 23395,
-      "p50": 0.417,
-      "p95": 0.667,
-      "p99": 0.959,
-      "max": 429.291,
-      "mean": 0.476,
+      "p50": 0.416,
+      "p95": 0.75,
+      "p99": 1.792,
+      "max": 34.709,
+      "mean": 0.484,
       "unit": "µs"
     },
     "memory.100symbols": {
       "value": "PLATEAU",
       "gcAvailable": true,
-      "startMB": 13.6,
-      "endMB": 46.3,
-      "maxMB": 46.5,
-      "spreadAfterCapacityMB": 0.3,
+      "startMB": 17.3,
+      "endMB": 50.9,
+      "maxMB": 51.8,
+      "spreadAfterCapacityMB": 0.9,
       "ticks": 4800000,
-      "wallMs": 4984,
+      "wallMs": 1617,
       "samples": [
         {
           "minute": 0,
-          "heapMB": 13.6,
+          "heapMB": 17.3,
           "bars": 0
         },
         {
           "minute": 1000,
-          "heapMB": 25.4,
+          "heapMB": 29.1,
           "bars": 100000
         },
         {
           "minute": 2000,
-          "heapMB": 46.4,
+          "heapMB": 50.2,
           "bars": 200000
         },
         {
           "minute": 3000,
-          "heapMB": 46.5,
-          "bars": 200000
+          "heapMB": 51.8,
+          "bars": 209100
         },
         {
           "minute": 4000,
-          "heapMB": 46.5,
-          "bars": 200000
+          "heapMB": 51.6,
+          "bars": 208100
         },
         {
           "minute": 5000,
-          "heapMB": 46.5,
-          "bars": 200000
+          "heapMB": 51.5,
+          "bars": 207100
         },
         {
           "minute": 6000,
-          "heapMB": 46.2,
-          "bars": 200000
+          "heapMB": 51.3,
+          "bars": 206100
         },
         {
           "minute": 7000,
-          "heapMB": 46.2,
-          "bars": 200000
+          "heapMB": 51.1,
+          "bars": 205100
         },
         {
           "minute": 8000,
-          "heapMB": 46.3,
-          "bars": 200000
+          "heapMB": 50.9,
+          "bars": 204100
         }
       ]
     }

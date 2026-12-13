@@ -46,8 +46,9 @@ test('store: rejects invalid bars and misaligned times', () => {
 test('store: bounded capacity evicts oldest', () => {
   const s = new BarStore(60, 100);
   for (let k = 0; k < 250; k++) s.upsert({ t: T0 + k * 60, o: 1, h: 1, l: 1, c: 1 }, 'confirmed');
-  assert.equal(s.size, 100);
-  assert.equal(s.first()?.t, T0 + 150 * 60);
+  assert.ok(s.size >= 100 && s.size <= 105, `size ${s.size}`);
+  assert.equal(s.last()?.t, T0 + 249 * 60);
+  assert.ok((s.first()?.t as number) >= T0 + 145 * 60);
   assert.equal(s.upsert({ t: T0, o: 1, h: 1, l: 1, c: 1 }, 'confirmed'), 'ignored-expired');
 });
 
@@ -291,4 +292,16 @@ test('recovery scenario: missing minute 2 => insufficient; narrow levels => ambi
   assert.equal(p2.result.verdict, 'ambiguous');
   assert.equal(p2.result.certainty, 'ambiguous');
   assert.equal(comparePin(s, p1, sc.closeTime + 30).now.result.certainty, 'confirmed');
+});
+
+test('series: a tick arriving after its minute was pruned only widens high/low', () => {
+  const s = new MarketSeries('X');
+  s.applyTick({ ts: T0 + 1, price: 10 });
+  s.applyTick({ ts: T0 + 50, price: 12 });
+  for (let k = 1; k <= 40; k++) s.applyTick({ ts: T0 + k * 60 + 5, price: 11 });
+  s.applyTick({ ts: T0 + 30, price: 9 }); // very late, mid-minute
+  const b = s.m1.get(T0)!;
+  assert.equal(b.o, 10);
+  assert.equal(b.c, 12);
+  assert.equal(b.l, 9);
 });

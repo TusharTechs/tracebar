@@ -7,7 +7,8 @@ import type { Bar, BarInput, BarStatus, TimeRange, UpsertOutcome } from './types
  *   common case (append or mutate the last bar).
  * - Out-of-order bars are inserted in place, never appended blindly.
  * - Confirmed bars are never overwritten by provisional ones.
- * - Bounded: keeps at most `capacity` bars (oldest evicted).
+ * - Bounded: keeps at most `capacity` bars, plus up to 5% slack so the oldest
+ *   are evicted in chunks rather than one O(n) splice per new bar.
  * - Every change bumps a monotonically increasing revision.
  */
 export class BarStore {
@@ -124,7 +125,7 @@ export class BarStore {
       this.times.splice(i, 0, t);
       this.bars.splice(i, 0, bar);
     }
-    if (this.bars.length > this.capacity) {
+    if (this.bars.length > this.capacity + Math.ceil(this.capacity * 0.05)) {
       const drop = this.bars.length - this.capacity;
       this.times.splice(0, drop);
       this.bars.splice(0, drop);

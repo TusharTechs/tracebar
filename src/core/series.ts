@@ -28,6 +28,13 @@ export class MarketSeries {
   readonly m1: BarStore;
   readonly counters: FeedCounters = emptyCounters();
   private open = new Map<number, OpenMinute>();
+  /**
+   * Compact [firstTs, lastTs] for minutes whose full tick state was pruned, so a
+   * tick arriving much later is still ordered correctly against open/close.
+   * Bounded by the store's window.
+   */
+  private edges = new Map<number, [number, number]>();
+  private latestMinute = 0;
   private lastTickTs = -Infinity;
   private aggs = new Map<number, AggIndex>();
   private listeners = new Set<(rev: number) => void>();
@@ -70,6 +77,7 @@ export class MarketSeries {
         this.counters.barsRevised++;
       }
       this.open.delete(b.t);
+      this.edges.delete(b.t);
       this.emit();
     }
     return out;
@@ -92,10 +100,26 @@ export class MarketSeries {
     if (order < this.lastTickTs) this.counters.outOfOrderTicks++;
     else this.lastTickTs = order;
 
+    if (t > this.latestMinute) this.latestMinute = t;
     let m = this.open.get(t);
     if (!m && existing) {
-      // Continue a provisional bar received as a snapshot (e.g. from the relay).
-      m = { firstTs: t, lastTs: t, o: existing.o, h: existing.h, l: existing.l, c: existing.c, n: existing.v, seen: new Set() };
+      // Continue a provisional bar received as a snapshot (e.g. from the relay):
+      // new ticks may move the close. If the minute's tick state was pruned
+      // (a very late tick), we no longer know the ordering, so the tick may only
+      // widen high/low and must not overwrite open or close.
+      const edge = this.edges.get(t);
+      const stale = !edge && t < this.latestMinute - 15 * 60;
+      m = {
+        firstTs: edge ? edge[0] : t,
+        lastTs: edge ? edge[1] : stale ? t + 60 : t,
+        o: existing.o,
+        h: existing.h,
+        l: existing.l,
+        c: existing.c,
+        n: existing.v,
+        seen: new Set(),
+      };
+      if (edge) this.edges.delete(t);
       this.open.set(t, m);
     }
     if (!m) {
@@ -131,6 +155,7 @@ export class MarketSeries {
     const out = this.writeM1(b, 'provisional');
     if (out === 'inserted' || out === 'updated') {
       this.open.delete(b.t);
+      this.edges.delete(b.t);
       this.emit();
     }
     return out;
@@ -149,6 +174,7 @@ export class MarketSeries {
           if (before && before.status === 'provisional' && (before.o !== b.o || before.h !== b.h || before.l !== b.l || before.c !== b.c)) this.counters.barsRevised++;
         }
         this.open.delete(b.t);
+        if (b.status === 'confirmed') this.edges.delete(b.t);
       }
     }
     if (n) this.emit();
@@ -158,7 +184,17 @@ export class MarketSeries {
   /** Keep the per-minute tick state bounded (only recent minutes stay open). */
   private pruneOpen(latest: number): void {
     if (this.open.size <= 16) return;
-    for (const k of this.open.keys()) if (k < latest - 15 * 60) this.open.delete(k);
+    for (const [k, m] of this.open) {
+      if (k < latest - 15 * 60) {
+        this.edges.set(k, [m.firstTs, m.lastTs]);
+        this.open.delete(k);
+      }
+    }
+    // Keep edges bounded to the stored window (amortised: only when it overshoots).
+    if (this.edges.size > this.m1.capacity * 1.05 + 16) {
+      const first = this.m1.first()?.t ?? latest;
+      for (const k of this.edges.keys()) if (k < first) this.edges.delete(k);
+    }
   }
 
   private writeM1(b: BarInput, status: 'provisional' | 'confirmed'): UpsertOutcome {
@@ -195,6 +231,7 @@ export class MarketSeries {
   clear(): void {
     this.m1.clear();
     this.open.clear();
+    this.edges.clear();
     this.lastTickTs = -Infinity;
     for (const a of this.aggs.values()) a.rebuild();
     Object.assign(this.counters, emptyCounters());
@@ -274,9 +311,11 @@ export class AggIndex {
     }
     // Evict buckets older than the source window.
     const first = this.src.first();
-    while (first && this.times.length && (this.times[0] as number) + this.interval <= first.t) {
-      this.times.shift();
-      this.bars.shift();
+    if (first && this.times.length && (this.times[0] as number) + this.interval <= first.t) {
+      let n = 0;
+      while (n < this.times.length && (this.times[n] as number) + this.interval <= first.t) n++;
+      this.times.splice(0, n);
+      this.bars.splice(0, n);
     }
   }
 
