@@ -15,6 +15,10 @@
   <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-8b949e">
 </p>
 
+<p align="center">
+  <a href="https://github.com/TusharTechs/tracebar/releases/download/v1.0.0/tracebar-demo.mp4"><img src="docs/assets/video-thumb.png" alt="Watch the 2-minute narrated demo" width="720"></a>
+</p>
+
 ## Links
 
 | What | Link |

@@ -13,3 +13,4 @@ ai-transcripts/
 .claude/settings.local.json
 deploy/.state/
 *.tar.gz
+submission/
