@@ -153,6 +153,6 @@ code { font-family: var(--mono); font-size: 11px; color: var(--text); }
   .seg.syms { order: 10; width: 100%; display: flex; }
   .seg.syms button { flex: 1; }
   .golive { right: 12px; }
-  .hint-chip { font-size: 11px; bottom: 12px; }
+  .hint-chip { font-size: 11px; bottom: 34px; white-space: normal; text-align: center; width: max-content; max-width: 86%; }
 }
 .pin .alert.ok { background: rgba(38,166,154,.12); color: var(--up); }

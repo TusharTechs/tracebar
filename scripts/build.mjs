@@ -18,6 +18,7 @@ await Promise.all([
 ]);
 cpSync('src/web/index.html', 'dist/index.html');
 cpSync('src/web/style.css', 'dist/style.css');
+cpSync('src/web/favicon.svg', 'dist/favicon.svg');
 cpSync('examples', 'dist/examples', { recursive: true });
 for (const f of ['app.js', 'lib/tracebar.min.js', 'lib/tracebar-core.esm.js']) {
   console.log(`${f}: ${(statSync('dist/' + f).size / 1024).toFixed(1)} KiB`);

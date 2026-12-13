@@ -821,11 +821,17 @@ export class TracebarChart {
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
     let lx = 10;
-    const ly = 8;
+    let ly = 8;
+    // Wrap onto a new line instead of running into the price axis on narrow screens.
     const put = (s: string, c: string) => {
+      const w = ctx.measureText(s).width;
+      if (lx > 10 && lx + w > pw - 8) {
+        lx = 10;
+        ly += 15;
+      }
       ctx.fillStyle = c;
       ctx.fillText(s, lx, ly);
-      lx += ctx.measureText(s).width + 8;
+      lx += w + 8;
     };
     put(`${this.series.symbol} · ${this.time.interval / 60}m`, th.labelText);
     if (lb) {
