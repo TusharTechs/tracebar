@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tracebar · lifecycle test</title>
+  <style>
+    html, body { margin: 0; background: #0d1117; color: #e6edf3; font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    header { padding: 10px 14px; border-bottom: 1px solid #30363d; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+    h1 { font-size: 15px; margin: 0; }
+    #status { font-weight: 700; padding: 2px 8px; border-radius: 4px; background: #30363d; }
+    #status.pass { background: #26a69a; color: #0d1117; }
+    #status.fail { background: #ef5350; color: #fff; }
+    .stage { display: flex; gap: 10px; padding: 10px 14px; flex-wrap: wrap; }
+    .slot { height: 220px; border: 1px solid #30363d; border-radius: 6px; overflow: hidden; }
+    table { border-collapse: collapse; margin: 0 14px; width: calc(100% - 28px); max-width: 1100px; }
+    td, th { border-bottom: 1px solid #30363d; padding: 5px 8px; text-align: left; vertical-align: top; }
+    td.ok { color: #26a69a; font-weight: 700; } td.bad { color: #ef5350; font-weight: 700; }
+    code, pre { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+    pre { margin: 10px 14px; white-space: pre-wrap; color: #8b949e; }
+    button { background: #21262d; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+  </style>
+  <!--
+    Instrumentation runs BEFORE the library loads, so every listener, observer,
+    animation frame, timer and socket the library creates is accounted for.
+    The test only uses the public API (window.Tracebar), never internals.
+  -->
+  <script>
+    (function () {
+      const live = { listeners: new Set(), raf: new Set(), timeouts: new Set(), intervals: new Set(), observers: new Map(), sockets: 0, rafCalls: 0 };
+      const origAdd = EventTarget.prototype.addEventListener;
+      const origRemove = EventTarget.prototype.removeEventListener;
+      const capOf = (o) => (typeof o === 'boolean' ? o : !!(o && o.capture));
+      const find = (t, type, fn, cap) => { for (const e of live.listeners) if (e.t === t && e.type === type && e.fn === fn && e.cap === cap) return e; return null; };
+      EventTarget.prototype.addEventListener = function (type, fn, opts) {
+        const sig = opts && typeof opts === 'object' ? opts.signal : undefined;
+        if (fn && !(sig && sig.aborted) && !find(this, type, fn, capOf(opts))) {
+          const e = { t: this, type, fn, cap: capOf(opts) };
+          live.listeners.add(e);
+          if (sig) origAdd.call(sig, 'abort', () => live.listeners.delete(e), { once: true });
+          // `once` listeners remove themselves after firing.
+          if (opts && typeof opts === 'object' && opts.once) origAdd.call(this, type, () => live.listeners.delete(e), { once: true, capture: e.cap });
+        }
+        return origAdd.call(this, type, fn, opts);
+      };
+      EventTarget.prototype.removeEventListener = function (type, fn, opts) {
+        const e = find(this, type, fn, capOf(opts));
+        if (e) live.listeners.delete(e);
+        return origRemove.call(this, type, fn, opts);
+      };
+      const oRaf = window.requestAnimationFrame.bind(window);
+      const oCaf = window.cancelAnimationFrame.bind(window);
+      window.requestAnimationFrame = (cb) => {
+        live.rafCalls++;
+        const id = oRaf((t) => { live.raf.delete(id); cb(t); });
+        live.raf.add(id);
+        return id;
+      };
+      window.cancelAnimationFrame = (id) => { live.raf.delete(id); oCaf(id); };
+      const oST = window.setTimeout.bind(window), oCT = window.clearTimeout.bind(window);
+      const oSI = window.setInterval.bind(window), oCI = window.clearInterval.bind(window);
+      window.setTimeout = (cb, ms, ...a) => { const id = oST(() => { live.timeouts.delete(id); typeof cb === 'function' && cb(...a); }, ms); live.timeouts.add(id); return id; };
+      window.clearTimeout = (id) => { live.timeouts.delete(id); oCT(id); };
+      window.setInterval = (cb, ms, ...a) => { const id = oSI(cb, ms, ...a); live.intervals.add(id); return id; };
+      window.clearInterval = (id) => { live.intervals.delete(id); oCI(id); };
+      const ORO = window.ResizeObserver;
+      window.ResizeObserver = class extends ORO {
+        constructor(cb) { super(cb); live.observers.set(this, new Set()); }
+        observe(t, o) { live.observers.get(this).add(t); return super.observe(t, o); }
+        unobserve(t) { live.observers.get(this).delete(t); return super.unobserve(t); }
+        disconnect() { live.observers.get(this).clear(); return super.disconnect(); }
+      };
+      const OWS = window.WebSocket;
+      window.WebSocket = class extends OWS { constructor(...a) { live.sockets++; super(...a); } };
+      window.__probe = {
+        counts() {
+          let observed = 0;
+          for (const s of live.observers.values()) observed += s.size;
+          return { listeners: live.listeners.size, observedElements: observed, pendingFrames: live.raf.size, pendingTimeouts: live.timeouts.size, activeIntervals: live.intervals.size, socketsOpened: live.sockets };
+        },
+        rafCalls: () => live.rafCalls,
+      };
+    })();
+  </script>
+  <script src="../lib/tracebar.min.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Tracebar lifecycle test</h1>
+    <span id="status">running…</span>
+    <span id="env"></span>
+    <button id="rerun">Run again</button>
+    <a href="./vanilla.html" style="color:#58a6ff">plain JS example</a>
+  </header>
+  <div class="stage"><div class="slot" id="slotA" style="width:420px"></div><div class="slot" id="slotB" style="width:620px"></div></div>
+  <table><thead><tr><th>#</th><th>Check</th><th>Result</th><th>Detail</th></tr></thead><tbody id="rows"></tbody></table>
+  <pre id="out"></pre>
+  <script>
+    const T = window.Tracebar;
+    const P = window.__probe;
+    const frames = (n = 2) => new Promise((r) => { const step = (k) => (k ? requestAnimationFrame(() => step(k - 1)) : r()); step(n); });
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const KEYS = ['listeners', 'observedElements', 'activeIntervals'];
+    const sub = (a, b) => Object.fromEntries(KEYS.map((k) => [k, a[k] - b[k]]));
+    const add = (a, b) => Object.fromEntries(KEYS.map((k) => [k, a[k] + b[k]]));
+    const same = (a, b) => KEYS.every((k) => a[k] === b[k]);
+    const pick = (c) => Object.fromEntries(KEYS.map((k) => [k, c[k]]));
+    const fmt = (o) => KEYS.map((k) => `${k}=${o[k]}`).join(' ');
+
+    function history(seed, n = 600) {
+      const now = Math.floor(Date.now() / 60000) * 60;
+      const start = now - n * 60;
+      const m = new T.MarketModel({ seed, startT: start });
+      return { bars: m.history(start, now - 60), now, model: m };
+    }
+
+    async function run() {
+      const rows = document.getElementById('rows');
+      rows.innerHTML = '';
+      const results = [];
+      const check = (name, ok, detail = '') => {
+        results.push({ name, ok: !!ok, detail });
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td>${results.length}</td><td></td><td class="${ok ? 'ok' : 'bad'}">${ok ? 'PASS' : 'FAIL'}</td><td><code></code></td>`;
+        tr.children[1].textContent = name;
+        tr.querySelector('code').textContent = detail;
+        rows.appendChild(tr);
+      };
+      const slotA = document.getElementById('slotA');
+      const slotB = document.getElementById('slotB');
+      slotA.style.width = '420px';
+      slotB.style.width = '620px';
+      await frames(3);
+      const base = pick(P.counts());
+
+      // 1. Mount two charts through the public API.
+      const hA = history(11), hB = history(22);
+      let A = T.createChart(slotA, { symbol: 'A', interval: 60 });
+      A.setHistory(hA.bars);
+      const perA = sub(pick(P.counts()), base);
+      const B = T.createChart(slotB, { symbol: 'B', interval: 60 });
+      B.setHistory(hB.bars);
+      const both = pick(P.counts());
+      await frames(3);
+      check('Mount two charts', slotA.querySelectorAll('canvas').length === 2 && slotB.querySelectorAll('canvas').length === 2 && A.metrics().frames > 0 && B.metrics().frames > 0,
+        `per chart: ${fmt(perA)}`);
+
+      // 2. Resize each container independently.
+      slotA.style.width = '360px';
+      slotB.style.width = '700px';
+      await sleep(50); await frames(3);
+      const wA = A.inspect().viewport.widthPx, wB = B.inspect().viewport.widthPx;
+      check('Independent resize (ResizeObserver)', Math.abs(wA - 360) <= 2 && Math.abs(wB - 700) <= 2, `A ${wA}px (container 360), B ${wB}px (container 700)`);
+
+      // 3. Destroy A twice.
+      let threw = null;
+      try { A.destroy(); A.destroy(); } catch (e) { threw = e; }
+      await frames(3);
+      const afterA = pick(P.counts());
+      check('destroy() twice is safe and idempotent', !threw && A.isDestroyed, threw ? String(threw) : 'isDestroyed = true, no exception');
+      check('destroy() removes A\'s DOM', slotA.childElementCount === 0, `children left in A's container: ${slotA.childElementCount}`);
+      check('destroy() releases exactly A\'s listeners, observer and timers', same(afterA, sub(both, perA)), `expected ${fmt(sub(both, perA))} · got ${fmt(afterA)}`);
+
+      // 4. Stream to the survivor; the destroyed chart must stay inert.
+      const framesA = A.metrics().frames;
+      const fB0 = B.metrics().frames;
+      let last = hB.bars[hB.bars.length - 1].c, ts = hB.now;
+      for (let i = 0; i < 50; i++) { last = +(last * (1 + (i % 2 ? 1 : -1) * 0.0004)).toFixed(2); ts += 1; B.applyTick({ ts, price: last }); }
+      let inertErr = null;
+      try { A.applyTick({ ts: ts + 1, price: last }); } catch (e) { inertErr = e; }
+      await frames(3);
+      const lb = B.inspect().lastBar;
+      check('Survivor keeps streaming (50 ticks, coalesced frames)', lb && lb.c === last && B.metrics().frames > fB0 && B.metrics().frames - fB0 <= 5, `last close ${lb && lb.c} = ${last}; frames drawn for 50 ticks: ${B.metrics().frames - fB0}`);
+      check('Destroyed chart draws nothing', A.metrics().frames === framesA && slotA.childElementCount === 0, inertErr ? `applyTick after destroy threw: ${inertErr.message}` : 'applyTick after destroy: no frame, no DOM');
+
+      // 5. Recreate A in the same container.
+      A = T.createChart(slotA, { symbol: 'A', interval: 60 });
+      A.setHistory(hA.bars);
+      await frames(3);
+      check('Recreate A', same(pick(P.counts()), both) && slotA.querySelectorAll('canvas').length === 2 && A.metrics().frames > 0, `counts ${fmt(pick(P.counts()))}`);
+
+      // 6. Idle charts use no animation frames.
+      await frames(2);
+      const r0 = P.rafCalls();
+      await sleep(1000);
+      check('Idle: no animation frames for 1 s with 2 charts', P.rafCalls() - r0 === 0, `requestAnimationFrame calls while idle: ${P.rafCalls() - r0}`);
+
+      // 7. Destroy both: back to baseline.
+      A.destroy(); B.destroy();
+      await frames(3);
+      const end = P.counts();
+      check('Destroy both: everything released', same(pick(end), base) && end.pendingFrames === 0 && slotA.childElementCount === 0 && slotB.childElementCount === 0,
+        `baseline ${fmt(base)} · now ${fmt(pick(end))} · pending frames ${end.pendingFrames}`);
+
+      // 8. 100 create/destroy cycles with data and ticks.
+      const h = history(33, 300);
+      for (let i = 0; i < 100; i++) {
+        const c = T.createChart(slotA, { symbol: 'C', interval: i % 2 ? 300 : 60 });
+        c.setHistory(h.bars);
+        c.applyTick({ ts: h.now + 1, price: h.bars[h.bars.length - 1].c });
+        c.setInterval(i % 2 ? 60 : 300);
+        c.destroy();
+      }
+      await frames(3);
+      const cyc = P.counts();
+      check('100 create/destroy cycles leave nothing behind', same(pick(cyc), base) && cyc.pendingFrames === 0 && document.querySelectorAll('canvas').length === 0,
+        `now ${fmt(pick(cyc))} · pending frames ${cyc.pendingFrames} · canvases in page ${document.querySelectorAll('canvas').length}`);
+
+      // 9. The library opens no network connections of its own.
+      check('No sockets opened by the library', P.counts().socketsOpened === 0, `WebSocket constructions: ${P.counts().socketsOpened}`);
+
+      const pass = results.every((r) => r.ok);
+      const st = document.getElementById('status');
+      st.textContent = pass ? `PASS · ${results.length}/${results.length}` : `FAIL · ${results.filter((r) => r.ok).length}/${results.length}`;
+      st.className = pass ? 'pass' : 'fail';
+      document.title = (pass ? 'PASS' : 'FAIL') + ' · Tracebar lifecycle test';
+      document.getElementById('env').textContent = `${navigator.userAgent.match(/(Chrome|Firefox|Safari)\/[\d.]+/)?.[0] ?? ''} · DPR ${devicePixelRatio}`;
+      const summary = { pass, checks: results, at: new Date().toISOString() };
+      document.getElementById('out').textContent = JSON.stringify(summary, null, 2);
+      // Read-only summary for automated runners.
+      Object.defineProperty(window, 'lifecycleResult', { value: Object.freeze(JSON.parse(JSON.stringify(summary))), configurable: true });
+      return pass;
+    }
+    document.getElementById('rerun').onclick = () => run();
+    run();
+  </script>
+</body>
+</html>

@@ -40,7 +40,15 @@ The Twelve Data Basic plan allows **one WebSocket per key**. Run either the loca
 </script>
 ```
 
-There is a working example at `/examples/vanilla.html` with live `destroy()` and re-create buttons. For TypeScript, import from `src/lib.ts` or `dist/lib/tracebar.esm.js`. The full API is in [docs/API.md](docs/API.md).
+Try it live:
+- **Plain-JS embed:** [/examples/vanilla.html](https://d361wosi1w89vj.cloudfront.net/examples/vanilla.html), with live `destroy()` and re-create buttons.
+- **Lifecycle test:** [/examples/lifecycle.html](https://d361wosi1w89vj.cloudfront.net/examples/lifecycle.html), a repeatable in-browser test that uses only the public API.
+  - It mounts two charts, resizes them independently and destroys one twice.
+  - It streams to the survivor, re-creates the destroyed chart and runs 100 create/destroy cycles.
+  - It counts every event listener, `ResizeObserver` target, animation frame, timer and WebSocket the library creates, and checks that each returns to the baseline.
+  - The result is shown on the page and exposed as `window.lifecycleResult`.
+
+Locally, run `npm run dev` and open `http://localhost:5173/examples/lifecycle.html`. For TypeScript, import from `src/lib.ts` or `dist/lib/tracebar.esm.js`. The full API is in [docs/API.md](docs/API.md).
 
 ## Documentation
 
@@ -63,7 +71,7 @@ src/web/      Canvas renderer + DOM adapter (chart.ts), relay client, demo app
 server/       Node relay: Twelve Data REST/WS, credit budget, views API, static files
 test/         node:test correctness tests      bench/   benchmarks
 deploy/       AWS provision / deploy / teardown scripts
-examples/     vanilla.html (plain JS embed), bench.html (browser benchmarks)
+examples/     vanilla.html (plain JS embed), lifecycle.html (cleanup test), bench.html (browser benchmarks)
 ```
 
 ## Data hygiene, briefly
