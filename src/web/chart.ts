@@ -960,6 +960,13 @@ export class TracebarChart {
       if (agg.expected && agg.present !== undefined && agg.present < agg.expected) put(`${agg.present}/${agg.expected} min`, th.warn);
     }
     ctx.textBaseline = 'alphabetic';
+    // Keep candles out from under the legend: reserve its height at the top of the price range.
+    const reserve = ly + 12;
+    if (reserve !== this.price.topReservePx) {
+      this.price.topReservePx = reserve;
+      this.baseDirty = true;
+      this.schedule();
+    }
   }
 
   // ---------------- input ----------------

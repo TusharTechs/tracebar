@@ -136,6 +136,8 @@ export class PriceScale {
   /** Vertical shift as a fraction of range when user drags. */
   autoScale = true;
   padding = 0.08;
+  /** Pixels at the top kept clear of data (e.g. for a legend). */
+  topReservePx = 0;
 
   fit(lo: number, hi: number): void {
     if (!Number.isFinite(lo) || !Number.isFinite(hi)) return;
@@ -148,6 +150,8 @@ export class PriceScale {
     const half = ((hi - lo) / 2) * (1 + this.padding * 2) / this.zoom;
     this.min = mid - half;
     this.max = mid + half;
+    const res = this.topReservePx;
+    if (res > 0 && this.height > res * 3) this.max = this.min + ((this.max - this.min) * this.height) / (this.height - res);
   }
 
   priceToY(p: number): number {

@@ -603,7 +603,11 @@ function revealOpenPin(): void {
     if (!el) return;
     $('tab-pins').scrollTop = 0;
     // On narrow screens the panel sits below the chart: bring the comparison up.
-    if (window.matchMedia('(max-width: 900px)').matches) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    if (window.matchMedia('(max-width: 900px)').matches) {
+      const tabs = document.querySelector<HTMLElement>('.tabs');
+      const top = (tabs ?? el).getBoundingClientRect().top + window.scrollY;
+      window.scrollTo(0, Math.max(0, top - 4));
+    }
   });
 }
 
@@ -968,10 +972,14 @@ function showBanner(html: string, bind?: () => void): void {
   b.innerHTML = html;
   b.hidden = false;
   bind?.();
+  // On phones the caption is fixed above the footer: reserve its height so it never covers content.
+  document.body.classList.add('has-banner');
+  document.body.style.setProperty('--banner-h', `${Math.ceil(b.getBoundingClientRect().height)}px`);
 }
 
 function hideBanner(): void {
   $('banner').hidden = true;
+  document.body.classList.remove('has-banner');
 }
 
 function escapeHtml(s: string): string {

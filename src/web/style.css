@@ -195,3 +195,12 @@ code { font-family: var(--mono); font-size: 11px; color: var(--text); }
 @media (max-width: 900px) {
   .banner { position: sticky; top: 0; z-index: 5; }
 }
+
+/* Phones: attribution always on screen (one line, fixed), and the demo caption
+   with its action sits just above it, so the step control never scrolls away. */
+@media (max-width: 600px) {
+  .foot { position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; height: 22px; line-height: 22px; padding: 0 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--panel); border-top: 1px solid var(--line); font-size: 10.5px; }
+  body { padding-bottom: 22px; }
+  .banner { position: fixed; left: 0; right: 0; bottom: 22px; top: auto; z-index: 6; border-left: 0; border-top: 2px solid var(--accent); border-bottom: 0; box-shadow: 0 -6px 18px rgba(0,0,0,.45); }
+  body.has-banner { padding-bottom: calc(22px + var(--banner-h, 96px)); }
+}
