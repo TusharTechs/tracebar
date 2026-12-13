@@ -151,6 +151,10 @@ code { font-family: var(--mono); font-size: 11px; color: var(--text); }
 .v.confirmed { color: var(--up); }
 .v.ambiguous { color: #a371f7; }
 .foot a { color: var(--accent); }
+.foot { display: flex; align-items: center; gap: 14px; }
+.foot .fl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.foot .fr { flex: none; white-space: nowrap; font-weight: 600; text-decoration: none; }
+.foot .fr:hover { text-decoration: underline; }
 @media (max-width: 900px) {
   .seg.syms { order: 10; width: 100%; display: flex; }
   .seg.syms button { flex: 1; }

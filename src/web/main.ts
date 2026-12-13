@@ -950,9 +950,10 @@ function renderChrome(): void {
   $('simBadge').hidden = market;
   $('drop').hidden = s?.kind === 'demo';
   $('demo').textContent = s?.kind === 'demo' ? 'Exit demo' : 'Recovery demo';
-  $('foot').innerHTML = market
+  const legend = market
     ? `Market data: <a href="https://twelvedata.com" target="_blank" rel="noopener">Data by Twelve Data</a> · solid candles = provider-confirmed · hollow dashed = live (provisional) · amber = missing minutes`
     : `<b class="simtag">SIMULATED DATA</b> · deterministic seed ${SEED} · not real prices · solid = confirmed · hollow dashed = provisional · amber = missing`;
+  $('foot').innerHTML = `<span class="fl">${legend}</span><a class="fr" href="https://youtu.be/81R1rDutQvI" target="_blank" rel="noopener">▶ Demo video</a>`;
   renderStatus();
 }
 
