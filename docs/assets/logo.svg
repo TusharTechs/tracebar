@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 200" width="880" height="200">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0d1117"/><stop offset="1" stop-color="#161b22"/></linearGradient>
+  </defs>
+  <rect width="880" height="200" rx="24" fill="url(#bg)"/>
+  <rect x="0.5" y="0.5" width="879" height="199" rx="24" fill="none" stroke="#30363d"/>
+  <g transform="translate(44,36)">
+    <rect width="128" height="128" rx="28" fill="#0b0f14" stroke="#30363d"/>
+    <line x1="42" y1="18" x2="42" y2="110" stroke="#58a6ff" stroke-width="7" stroke-linecap="round"/>
+    <rect x="28" y="34" width="28" height="56" rx="4" fill="#58a6ff"/>
+    <line x1="86" y1="26" x2="86" y2="41" stroke="#d29922" stroke-width="7" stroke-linecap="round"/><line x1="86" y1="85" x2="86" y2="102" stroke="#d29922" stroke-width="7" stroke-linecap="round"/>
+    <rect x="73" y="44" width="26" height="38" rx="4" fill="none" stroke="#d29922" stroke-width="6" stroke-dasharray="8 6"/>
+  </g>
+  <text x="204" y="104" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="68" font-weight="700" fill="#e6edf3" letter-spacing="-1">Tracebar</text>
+  <text x="206" y="144" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="23" fill="#8b949e">Evidence-aware candlestick charts · TypeScript + Canvas 2D</text>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15">
+    <rect x="206" y="160" width="118" height="24" rx="12" fill="#0f2a1a" stroke="#2ea043"/><text x="265" y="177" text-anchor="middle" fill="#3fb950">● confirmed</text>
+    <rect x="334" y="160" width="128" height="24" rx="12" fill="#2a210b" stroke="#d29922"/><text x="398" y="177" text-anchor="middle" fill="#d29922">◌ provisional</text>
+    <rect x="472" y="160" width="104" height="24" rx="12" fill="#2a1a0b" stroke="#db6d28"/><text x="524" y="177" text-anchor="middle" fill="#f0883e">▒ missing</text>
+  </g>
+</svg>

@@ -25,14 +25,14 @@ Why this setup:
 
 | Resource | Id |
 |---|---|
-| EC2 instance | `i-0f9ca6d9601297e00` (t4g.micro, gp3 8 GB, encrypted, IMDSv2 required) |
-| Security group | `sg-079f196d8fd93b11f` (8080 from `pl-82a045eb` only) |
+| EC2 instance | `<instance-id>` (t4g.micro, gp3 8 GB, encrypted, IMDSv2 required) |
+| Security group | `<security-group-id>` (8080 from `pl-82a045eb` only) |
 | IAM role / instance profile | `tracebar-ec2` (SSM core + GetParameter on one parameter + s3:GetObject on `releases/*`) |
 | SSM SecureString | `/tracebar/TWELVEDATA_API_KEY` |
-| S3 bucket (private, SSE-S3) | `tracebar-deploy-756590016817-us-west-2` |
-| CloudFront distribution | `E2F06RFH7049GU` → `d361wosi1w89vj.cloudfront.net` |
+| S3 bucket (private, SSE-S3) | `tracebar-deploy-<account-id>-us-west-2` |
+| CloudFront distribution | `<distribution-id>` → `d361wosi1w89vj.cloudfront.net` |
 
-The ids are also saved in `deploy/.state/`, which is gitignored.
+The real ids are saved in `deploy/.state/`, which is gitignored. They are replaced with placeholders here.
 
 ## Cost estimate
 
@@ -59,7 +59,7 @@ To update the API key, edit `.env` and re-run `deploy/provision.sh`, which overw
 ## Logs and operations
 
 ```bash
-aws ssm start-session --target i-0f9ca6d9601297e00 --region us-west-2
+aws ssm start-session --target <instance-id> --region us-west-2
 sudo journalctl -u tracebar -f
 sudo systemctl status tracebar
 curl -s https://d361wosi1w89vj.cloudfront.net/healthz
