@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tracebar · plain JavaScript embed</title>
+  <style>html,body{margin:0;height:100%;background:#0d1117;color:#e6edf3;font:13px sans-serif} #c{height:70vh} .bar{padding:8px;display:flex;gap:8px}</style>
+</head>
+<body>
+  <div class="bar">
+    <button id="m1">1m</button><button id="m5">5m</button><button id="kill">destroy()</button><button id="create">create</button>
+    <span id="info"></span>
+  </div>
+  <div id="c"></div>
+  <!-- No build step, no framework: one script tag, one global. -->
+  <script src="../lib/tracebar.min.js"></script>
+  <script>
+    const T = window.Tracebar;
+    const now = Math.floor(Date.now() / 1000);
+    const start = Math.floor(now / 60) * 60 - 600 * 60;
+    const model = new T.MarketModel({ seed: 1, startT: start });
+    let chart, timer;
+    function make() {
+      chart = T.createChart(document.getElementById('c'), { symbol: 'DEMO', interval: 60 });
+      chart.setHistory(model.history(start, Math.floor(now / 60) * 60 - 60));
+      // push a synthetic live tick every second (~1 event/s)
+      let t = now;
+      timer = setInterval(() => { t += 1; const last = chart.series.m1.last(); chart.applyTick({ ts: t, price: +(last.c * (1 + (Math.random() - 0.5) * 0.0006)).toFixed(2) }); }, 1000);
+    }
+    make();
+    m1.onclick = () => chart.setInterval(60);
+    m5.onclick = () => chart.setInterval(300);
+    kill.onclick = () => { clearInterval(timer); chart.destroy(); info.textContent = 'destroyed: ' + chart.isDestroyed; };
+    create.onclick = () => { if (chart.isDestroyed) make(); info.textContent = ''; };
+  </script>
+</body>
+</html>

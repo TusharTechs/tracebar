@@ -1,0 +1,9 @@
+{
+  "//": "Portability gate: the core must compile with no DOM and no Node types.",
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2022"],
+    "types": []
+  },
+  "include": ["src/core/**/*.ts"]
+}

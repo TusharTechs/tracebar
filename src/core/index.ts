@@ -1,0 +1,15 @@
+export * from './types.ts';
+export { BarStore, isValidBar } from './store.ts';
+export { MarketSeries, AggIndex } from './series.ts';
+export type { TickOutcome } from './series.ts';
+export { whichCameFirst, VERDICT_LABEL } from './firstTouch.ts';
+export type { Verdict, Basis, FirstTouchResult, FirstTouchInput, ChildTrace } from './firstTouch.ts';
+export { createPin, comparePin } from './pin.ts';
+export type { Pin, PinComparison, ChildChange, BarSnap } from './pin.ts';
+export { TimeScale, PriceScale, niceTicks, timeTicks, decimalsFor, clamp } from './scale.ts';
+export { MarketModel, SimFeed, CLEAN, ROUGH, mulberry32, ticksForPath } from './simulator.ts';
+export type { DamageProfile, FeedHandlers, ModelOptions } from './simulator.ts';
+export { FeedController } from './engine.ts';
+export type { FeedState, HistoryProvider, FeedEvent } from './engine.ts';
+export { recoveryScenario } from './fixtures.ts';
+export type { RecoveryScenario } from './fixtures.ts';

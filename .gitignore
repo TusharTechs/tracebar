@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.env
+.env.*
+*.pem
+deploy/.state/
+bench/results/*.raw.json
+.DS_Store
+research/
+ai-transcripts/
+*.jsonl
+.claude/worktrees/
+.claude/settings.local.json
+deploy/.state/
+*.tar.gz

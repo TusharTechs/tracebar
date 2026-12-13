@@ -1,0 +1,28 @@
+{
+  "name": "tracebar",
+  "version": "0.1.0",
+  "private": true,
+  "description": "From-scratch Canvas candlestick library with evidence-aware intrabar analysis",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.core.json",
+    "test": "node --test test/*.test.ts",
+    "start": "node server/server.ts",
+    "dev": "node scripts/build.mjs && node server/server.ts",
+    "bench": "node bench/core.bench.ts"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0",
+    "esbuild": "^0.25.0",
+    "@types/ws": "^8.5.12",
+    "@types/node": "^22.10.0"
+  }
+}
