@@ -146,3 +146,23 @@ tracebar.pins()       // [{parentT, upper, lower, then, now, conclusionChanged, 
 ```
 
 The object is frozen and non-configurable, and every result is a new deep-frozen copy. Nothing returned refers to live state.
+
+### Snapshot contract (`inspect()` version 2)
+
+| Field | Meaning |
+|---|---|
+| `visible.missingMinutes` | Absent 1m minutes in view that closed more than 90 s ago. `from` and `to` are the open times of the first and last absent minute, inclusive, so `{from: T, to: T, minutes: 1}` is one minute. |
+| `visible.pendingMinutes` | Absent minutes that closed less than 90 s ago. This is provider delay, not (yet) missing data. |
+| `visible.formingMinute` | Open time of the current, unfinished minute. |
+| `visible.sessionBreaks` | Collapsed closed sessions in view. These are never counted as missing data. |
+| `counters.gapsDetected` / `gapsRepaired` | Lifetime incident counters for the series: gaps found and repaired after reconnects. They do not count the minutes currently in view. |
+| `lastBar.observations` | For a provisional (live) bar, the number of price observations it was built from. It is **not** exchange volume. |
+| `lastBar.providerVolume` | For a confirmed bar, the volume as reported by the provider. |
+
+`tracebar.pins()` returns each pin's frozen question (`symbol`, `mode`, `interval`, `parentIso`, `pinnedLevels`), then and now (`verdict`, `certainty`, `reason`, `evidenceRevision`), `conclusionChanged`, `resolvedByClose`, `ohlcChanged` and `childChanges`.
+
+Market status `source` is one of:
+- `provider`: Twelve Data's session flag.
+- `schedule`: the US equity session, or 24/7 crypto.
+- `quotes`: FX with no fresh provider flag. Fresh quotes alone are reported as "session unverified", never as "open".
+
