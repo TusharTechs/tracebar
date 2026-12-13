@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TusharTechs/tracebar/releases/download/v1.0.0/tracebar-demo.mp4"><img src="docs/assets/video-thumb.png" alt="Watch the 2-minute narrated demo" width="720"></a>
+  <a href="https://youtu.be/81R1rDutQvI"><img src="docs/assets/video-thumb.png" alt="Watch the 2-minute narrated demo on YouTube" width="720"></a>
 </p>
 
 ## Links
@@ -24,7 +24,7 @@
 | What | Link |
 |---|---|
 | 🌐 **Live app** (real Twelve Data feed) | **https://d361wosi1w89vj.cloudfront.net** |
-| 🎬 **Demo video** (2 min, narrated) | [tracebar-demo.mp4](https://github.com/TusharTechs/tracebar/releases/download/v1.0.0/tracebar-demo.mp4) · [release page](https://github.com/TusharTechs/tracebar/releases/tag/v1.0.0) |
+| 🎬 **Demo video** (2 min, narrated) | **[YouTube](https://youtu.be/81R1rDutQvI)** · [MP4 download](https://github.com/TusharTechs/tracebar/releases/download/v1.0.0/tracebar-demo.mp4) · [release page](https://github.com/TusharTechs/tracebar/releases/tag/v1.0.0) |
 | 💻 **Source code** | https://github.com/TusharTechs/tracebar |
 | 🧪 **SDK lifecycle test** (runs in your browser) | [/examples/lifecycle.html](https://d361wosi1w89vj.cloudfront.net/examples/lifecycle.html) |
 | 🧩 **Plain-JS embed example** | [/examples/vanilla.html](https://d361wosi1w89vj.cloudfront.net/examples/vanilla.html) |
